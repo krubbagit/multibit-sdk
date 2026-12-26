@@ -1,0 +1,163 @@
+// Test double for GameBackend: every method is programmable and recorded in `calls`.
+// `clockMs` makes the clock scriptable (undefined = real time); `observed` records `observe` calls.
+
+import type {
+  AdvanceProcessRequest,
+  EndTurnResult,
+  GameConfig,
+  GameState,
+  Guid,
+  Inventory,
+  NewGameOptions,
+  Process,
+  StartProcessRequest,
+} from '../domain';
+import type { AuthPort, BackendClock, GameBackend } from '../port';
+
+export function sampleConfig(overrides: Partial<GameConfig> = {}): GameConfig {
+  return {
+    gameConfigId: 7,
+    organizationId: 19,
+    name: 'Sample Game',
+    playerRscLvlId: 100,
+    isTurnBased: false,
+    hoursPerTurn: 1,
+    secPerHour: 60,
+    screenWidth: 1920,
+    screenHeight: 1080,
+    isPublic: false,
+    pubLvl: 1,
+    uiDetailsParsed: { showBuyTab: true, showSellTab: true, showBuildTab: true },
+    resources: [],
+    startResources: [],
+    connections: [],
+    uiElements: [],
+    tags: [],
+    ...overrides,
+  };
+}
+
+export function sampleState(overrides: Partial<GameState> = {}): GameState {
+  return {
+    gameStateId: 42,
+    gameConfigId: 7,
+    name: 'My save',
+    currentTurn: 0,
+    playerCharInvGuid: 'player-guid',
+    startLocInvGuid: 'loc-guid',
+    startLocNodeId: 3,
+    inventory: [],
+    processes: [],
+    ...overrides,
+  };
+}
+
+export interface FakeBackendHandlers {
+  getGameConfig(gameConfigId: number): Promise<GameConfig>;
+  newGame(gameConfigId: number, opts?: NewGameOptions): Promise<GameState>;
+  loadGame(gameStateId: number): Promise<GameState>;
+  catchUp(): Promise<Process[]>;
+  resetGame(gameStateId: number): Promise<GameState>;
+  latestGame(gameConfigId: number): Promise<number | undefined>;
+  startProcess(req: StartProcessRequest): Promise<Process>;
+  advanceProcess(processGuid: Guid, req: AdvanceProcessRequest): Promise<Process>;
+  endTurn(): Promise<EndTurnResult>;
+  inventoryForLocation(locationInvGuid: Guid): Promise<Inventory[]>;
+}
+
+export class FakeBackend implements GameBackend {
+  readonly id = 'fake';
+  /** Scripted epoch ms for `clock.now()`; undefined = real time. */
+  clockMs: number | undefined;
+  /** Every `clock.observe` argument, in order. */
+  readonly observed: (number | undefined)[] = [];
+  readonly clock: BackendClock = {
+    now: () => this.clockMs ?? Date.now(),
+    observe: ms => {
+      this.observed.push(ms);
+    },
+  };
+
+  /** Names of session methods called, in order (arguments in `callArgs`). */
+  readonly calls: string[] = [];
+  readonly callArgs: unknown[][] = [];
+  clearCalls = 0;
+  credentials: boolean;
+  handlers: FakeBackendHandlers;
+
+  readonly auth: AuthPort = {
+    hasCredentials: () => this.credentials,
+    clear: () => {
+      this.clearCalls++;
+      this.credentials = false;
+    },
+  };
+
+  constructor(handlers: Partial<FakeBackendHandlers> = {}, opts: { credentials?: boolean } = {}) {
+    this.credentials = opts.credentials ?? true;
+    this.handlers = {
+      getGameConfig: async id => sampleConfig({ gameConfigId: id }),
+      newGame: async id => sampleState({ gameConfigId: id }),
+      loadGame: async id => sampleState({ gameStateId: id }),
+      catchUp: async () => [],
+      resetGame: async id => sampleState({ gameStateId: id + 1 }),
+      latestGame: async () => undefined,
+      startProcess: async () => {
+        throw new Error('FakeBackend: no startProcess handler scripted');
+      },
+      advanceProcess: async () => {
+        throw new Error('FakeBackend: no advanceProcess handler scripted');
+      },
+      endTurn: async () => ({ currentTurn: 0, processes: [] }),
+      inventoryForLocation: async () => [],
+      ...handlers,
+    };
+  }
+
+  private record(name: string, args: unknown[]): void {
+    this.calls.push(name);
+    this.callArgs.push(args);
+  }
+
+  getGameConfig(gameConfigId: number): Promise<GameConfig> {
+    this.record('getGameConfig', [gameConfigId]);
+    return this.handlers.getGameConfig(gameConfigId);
+  }
+  newGame(gameConfigId: number, opts?: NewGameOptions): Promise<GameState> {
+    this.record('newGame', [gameConfigId, opts]);
+    return this.handlers.newGame(gameConfigId, opts);
+  }
+  loadGame(gameStateId: number): Promise<GameState> {
+    this.record('loadGame', [gameStateId]);
+    return this.handlers.loadGame(gameStateId);
+  }
+  catchUp(): Promise<Process[]> {
+    this.record('catchUp', []);
+    return this.handlers.catchUp();
+  }
+
+  resetGame(gameStateId: number): Promise<GameState> {
+    this.record('resetGame', [gameStateId]);
+    return this.handlers.resetGame(gameStateId);
+  }
+  latestGame(gameConfigId: number): Promise<number | undefined> {
+    this.record('latestGame', [gameConfigId]);
+    return this.handlers.latestGame(gameConfigId);
+  }
+  startProcess(req: StartProcessRequest): Promise<Process> {
+    this.record('startProcess', [req]);
+    return this.handlers.startProcess(req);
+  }
+  advanceProcess(processGuid: Guid, req: AdvanceProcessRequest): Promise<Process> {
+    this.record('advanceProcess', [processGuid, req]);
+    return this.handlers.advanceProcess(processGuid, req);
+  }
+  endTurn(): Promise<EndTurnResult> {
+    this.record('endTurn', []);
+    return this.handlers.endTurn();
+  }
+  inventoryForLocation(locationInvGuid: Guid): Promise<Inventory[]> {
+    this.record('inventoryForLocation', [locationInvGuid]);
+    return this.handlers.inventoryForLocation(locationInvGuid);
+  }
+}

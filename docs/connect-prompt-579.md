@@ -1,0 +1,33 @@
+# Connect prompt: Designer FTUE (game 579)
+
+Paste this into an AI coding agent in an empty folder. Replace `<SDK>` with the path of this repository, built with
+`npm run build`. The game must be set to Direct Link or higher.
+
+---
+
+Build a small web front end for my MultiBit game "Designer FTUE" (game 579). The game already runs on the MultiBit
+server; you only build the screens, with its SDK.
+
+Setup:
+
+1. Create a Vite project with the `vanilla-ts` template and run `npm install <SDK>/packages/sdk`.
+2. Read `node_modules/@multibit/sdk/AGENTS.md` and `node_modules/@multibit/sdk/README.md` before writing code.
+3. Run `npx --no-install multibit contract 579 --out src/multibit.contract.ts`. If it says the game cannot be read,
+   stop and tell me to set it to Direct Link.
+4. Keep the dev server on port 5173. The API refuses other addresses.
+
+The game: a woodcutter starts with 30 gold beside a tree, a shop and an old journal.
+
+- `axe.buy` costs 25 gold. With an axe, `tree.harvest` gives wood.
+- `wood.buy` costs 5 gold and `wood.sell` pays 3.
+- `axe.upgrade` costs 40 gold and a sharpening stone.
+- `sawmill.build` costs 5 gold. `sawmill.produce` turns 2 wood that lie at the place into 1 lumber.
+- `oldJournal.open` gives a story item. This SDK version cannot play stories, so only show that it was found.
+- `toOverlook.travel` costs 1 gold and moves the player to the overlook.
+
+Build one page with: the gold count, the bag, what lies at the place, the shop, a button for every action in
+`save.available()`, and a line that says what the last action changed or why it was refused. Reloading the page must
+continue the same save.
+
+Done means: from a fresh page I can buy the axe, harvest the tree, sell the wood and see the gold change each time, and
+a reload shows the same numbers. `npx tsc --noEmit` passes.

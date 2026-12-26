@@ -1,0 +1,148 @@
+# @multibit/sdk
+
+Play a MultiBit game from your own front end. The game's rules, saves and timers stay on the MultiBit
+server; you build the screens.
+
+**Preview (0.1.0).** Anything may change or break between versions. Not published to npm yet.
+
+## Quickstart
+
+1. In MultiBit, set the game to **Direct Link** or higher. A draft game cannot be read.
+2. Install the SDK from a checkout: `npm run build` in this repository, then in your project
+   `npm install /path/to/multibit-sdk/packages/sdk`.
+3. Write the game's contract, a file with every resource and action by name:
+
+   ```sh
+   npx --no-install multibit contract <gameId> --out src/multibit.contract.ts
+   ```
+
+   Use `--format json` for plain JavaScript and `--api https://localhost:7182/api` for a local server.
+   Run it again after changing the game's rules. A renamed action then shows up as a type error.
+4. Play:
+
+   ```ts
+   import { createClient } from '@multibit/sdk';
+   import { contract } from './multibit.contract';
+
+   const client = createClient({ contract });
+   await client.players.guest();                 // remembers this browser's player
+   const save = await client.saves.latestOrNew();
+
+   const result = await save.run('wood.buy', { quantity: 2 });
+   if (result.status === 'failed') alert(result.reason?.message);
+   console.log(save.inventory.count('wood'));
+   ```
+
+Browsers may call the API from `http://localhost:5173` (Vite's default port). Any other address has to be
+allowed on the server first.
+
+Without a build step, load `dist/multibit.global.js` with a `<script>` tag and use `MultiBit.createClient`.
+
+## A small front end
+
+```ts
+import { createClient, type ActionResult } from '@multibit/sdk';
+import { contract, type ActionKey } from './multibit.contract';
+
+const client = createClient({ contract });
+const root = document.querySelector('#app')!;
+const message = document.createElement('p');
+const screen = document.createElement('div');
+root.append(message, screen);
+
+await client.players.guest();
+const save = await client.saves.latestOrNew();
+let busy = false;
+
+function explain(result: ActionResult<typeof contract>): string {
+  if (result.reason) return result.reason.message;
+  if (result.status === 'active') return 'Started.';
+  return result.changes.map(c => `${c.delta > 0 ? '+' : ''}${c.delta} ${c.name}`).join(', ');
+}
+
+async function act(call: () => Promise<ActionResult<typeof contract>>) {
+  if (busy) return;
+  busy = true;
+  try {
+    message.textContent = explain(await call());
+  } catch (e) {
+    message.textContent = (e as Error).message; // offline, signed out, server trouble
+  } finally {
+    busy = false;
+    draw();
+  }
+}
+
+function button(text: string, onclick: () => void) {
+  return Object.assign(document.createElement('button'), { textContent: text, onclick });
+}
+
+function draw() {
+  screen.replaceChildren(
+    ...save.inventory.list().map(i => Object.assign(document.createElement('div'), { textContent: `${i.name}: ${i.quantity}` })),
+    ...save.available().map(({ action }: { action: ActionKey }) => {
+      const { name, on } = contract.actions[action];
+      return button(`${name} ${on}`, () => void act(() => save.run(action)));
+    }),
+    ...save.processes.map(p =>
+      p.due && p.needsCollect
+        ? button(`Collect ${p.name}`, () => void act(() => save.collect(p.id)))
+        : Object.assign(document.createElement('div'), { textContent: `${p.name}: ${p.remaining} left` }),
+    ),
+  );
+}
+
+draw();
+setInterval(() => {
+  if (busy) return;
+  const done = save.processes.find(p => p.due && !p.needsCollect);
+  if (done) void act(() => save.collect(done.id)); // the game does not ask the player to collect this
+  else if (save.processes.length) draw();
+}, 1000);
+```
+
+## The calls
+
+| Call | What it does |
+|---|---|
+| `players.guest()` | Signs this browser's player in; makes one the first time. |
+| `saves.latestOrNew()` | Opens the most recent save, or starts one. Also `saves.new()`, `saves.load(id)`, `saves.reset(id)`. |
+| `save.run(action, { quantity, target })` | Runs an action. Returns `awarded`, `active` (it takes time) or `failed` with a `reason`. |
+| `save.collect(processId)` | Finishes an action whose time is up. |
+| `save.endTurn()` | Ends the turn in a turn-based game. |
+| `save.available()` | The actions that would start now, and how many at most. |
+| `save.processes` | What is running, with `progress`, `remaining`, `due` and `needsCollect`. |
+| `save.inventory` | `count(resource)`, `list('player' \| 'place' \| 'shop')`, `stat(name)`. |
+
+Also: `players.resume()` signs in only a player who has been here before, `save.catchUp()` settles what
+finished while the page was idle, and `save.place` and `save.turn` say where and when the player is.
+
+Good to know:
+
+- `save` changes when a call finishes, not by itself. Draw again after each call, and on a timer while
+  `save.processes` is not empty.
+- One save is open at a time. Opening another closes the one before.
+- What an action makes can land at the place instead of in the bag. Show `inventory.list('place')` too.
+- An input marked `at: 'place'` in the contract must lie at the place; what the player carries does not count.
+
+## Errors
+
+A refusal (not enough gold, on cooldown, server says no) is a normal result: `status: 'failed'`. Calls throw a
+`BackendError` only when the call itself went wrong. Branch on `kind`:
+
+| `kind` | Meaning |
+|---|---|
+| `unreachable` | No answer. The save is read again before its next use, so trying again is safe. |
+| `auth` | Not signed in. Call `players.guest()`. |
+| `rejected` | The server refused something other than an action, such as opening a save. |
+| `not-found` | No such game or save. |
+| `server` | The server failed. |
+| `invalid-response` | The answer was not what the SDK expects. |
+| `precondition` | A mistake in the calling code: unknown action, bad quantity, a save that is no longer open. |
+
+## Not in this version
+
+Moving on the map, picking up and dropping items, stories and dialogs, sounds, accounts with an email, and
+live events. Travel through a navigation item (an action such as `toOverlook.travel`) works.
+
+`@multibit/sdk/rules` exports the pure rule functions behind `run` and `available`, for tools and tests.

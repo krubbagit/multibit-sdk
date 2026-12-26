@@ -1,0 +1,15 @@
+{
+  "name": "multibit-sdk",
+  "private": true,
+  "description": "Workspace for the MultiBit headless SDK and its example.",
+  "license": "MIT",
+  "type": "module",
+  "workspaces": ["packages/*", "examples/*"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "npm run build -w @multibit/sdk && npm run build -w multibit-example-vanilla",
+    "test": "npm test -w @multibit/sdk",
+    "typecheck": "npm run typecheck -w @multibit/sdk",
+    "example": "npm run dev -w multibit-example-vanilla"
+  }
+}

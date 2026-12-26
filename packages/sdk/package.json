@@ -1,0 +1,33 @@
+{
+  "name": "@multibit/sdk",
+  "version": "0.1.0",
+  "description": "Play MultiBit games from your own front end. Preview: anything may change.",
+  "author": "MultiBit",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./rules": { "types": "./dist/rules.d.ts", "default": "./dist/rules.js" },
+    "./package.json": "./package.json"
+  },
+  "types": "./dist/index.d.ts",
+  "bin": { "multibit": "bin/multibit.mjs" },
+  "files": ["dist", "bin", "README.md", "AGENTS.md", "LICENSE"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsup && node scripts/size.mjs && publint",
+    "test": "npm run typecheck && vitest run",
+    "typecheck": "tsc --noEmit",
+    "gen:enums": "node scripts/gen-enums.mjs",
+    "check:enums": "node scripts/gen-enums.mjs --check"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "publint": "^0.3.0",
+    "tsup": "^8.3.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}

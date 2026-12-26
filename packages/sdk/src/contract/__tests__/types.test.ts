@@ -1,0 +1,21 @@
+// Checked by `npm run typecheck`, which `npm test` runs first: a `@ts-expect-error` that finds no error fails it.
+import { expect, it } from 'vitest';
+import type { Client } from '../../client';
+import { createClient } from '../../client';
+import { contract, type ActionKey } from './game-579.contract';
+
+export async function typeLevel(client: Client<typeof contract>): Promise<void> {
+  const save = await client.saves.latestOrNew();
+  await save.run('wood.buy', { quantity: 2 });
+  save.inventory.count('gold');
+  // @ts-expect-error a typo in an action does not compile
+  await save.run('wood.by');
+  // @ts-expect-error nor does an unknown resource
+  save.inventory.count('platinum');
+}
+
+it('createClient keeps the literal keys of a generated contract', () => {
+  const client = createClient({ contract });
+  const key: ActionKey = 'tree.harvest';
+  expect(client.contract.actions[key].type).toBe('Harvest');
+});

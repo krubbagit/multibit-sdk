@@ -1,0 +1,343 @@
+import { describe, expect, it } from 'vitest';
+import { createSaves } from '../client';
+import { generateContract } from '../contract/generate';
+import type { GameContract } from '../contract/types';
+import { EntityStatus, NULL_GUID, ProcessType, ResourceType, WorkflowType } from '../domain';
+import type { GameConfig, GameState, Inventory, InventoryChange, Process, WorkflowDef } from '../domain';
+import { BackendError } from '../errors';
+import { L579, LOC, PLAYER, inv, proc, start579 } from '../rules/__tests__/helpers';
+import { findWorkflow, game579Raw } from '../testing/config-fixtures';
+import { FakeBackend, sampleState } from '../testing/fake-backend';
+
+const T0 = 1_800_000_000_000;
+const contract: GameContract = generateContract(game579Raw);
+
+interface Options {
+  config?: (config: GameConfig) => void;
+  extra?: Inventory[];
+  gold?: number;
+  state?: Partial<GameState>;
+}
+
+/** The save split the way the server splits it: rows lying at the place come from their own call. */
+function world(options: Options = {}) {
+  const start = start579({ gold: options.gold });
+  options.config?.(start.config);
+  const items = [...start.items, ...(options.extra ?? [])];
+  const atPlace = (i: Inventory): boolean => i.parentInvGuid === LOC && i.inventoryGuid !== PLAYER;
+  const backend = new FakeBackend();
+  backend.clockMs = T0;
+  const state = sampleState({ gameConfigId: 579, inventory: items.filter(i => !atPlace(i)), ...options.state });
+  backend.handlers.getGameConfig = async () => start.config;
+  backend.handlers.startProcess = async req => proc({ processGuid: req.processGuid });
+  backend.handlers.newGame = async () => state;
+  backend.handlers.loadGame = async () => state;
+  backend.handlers.resetGame = async id => ({ ...state, gameStateId: id + 1 });
+  backend.handlers.inventoryForLocation = async () => items.filter(atPlace);
+  const saves = createSaves(contract, backend, { resume: async () => false });
+  const row = (level: number, where: (i: Inventory) => boolean = () => true): Inventory => {
+    const found = items.find(i => i.resourceLevelId === level && where(i));
+    if (!found) throw new Error(`no row of level ${level}`);
+    return found;
+  };
+  return { backend, saves, state, row, workflow: (level: number, type: number) => findWorkflow(start.config, level, type) };
+}
+
+const change = (row: Inventory, partial: Partial<InventoryChange>): InventoryChange => ({ ...row, qtyChg: 0, ...partial });
+const inShop = (i: Inventory): boolean => i.inShop;
+/** The arguments of the last call of a method. */
+const argsOf = (b: FakeBackend, method: string): unknown[] => b.callArgs[b.calls.lastIndexOf(method)];
+const sawmill = inv({ resourceLevelId: L579.sawmill, rscType: ResourceType.Factory, parentInvGuid: LOC });
+const placeWood = inv({ resourceLevelId: L579.wood, quantity: 6, parentInvGuid: LOC });
+const bagWood = inv({ resourceLevelId: L579.wood, quantity: 6, parentInvGuid: PLAYER });
+
+/** `sawmill.produce` as a timed action the player collects. */
+const timed = (config: GameConfig): WorkflowDef =>
+  Object.assign(findWorkflow(config, L579.sawmill, WorkflowType.Produce), { durationSecs: 10, autoAward: false });
+
+async function rejection(p: Promise<unknown>): Promise<BackendError> {
+  const e = await p.then(() => undefined, (x: unknown) => x);
+  if (!(e instanceof BackendError)) throw new Error(`expected a BackendError, got ${String(e)}`);
+  return e;
+}
+
+describe('reading a save', () => {
+  it('counts the bag only and lists bag, place and shop apart', async () => {
+    const save = await world({ extra: [bagWood] }).saves.new();
+    expect(save.inventory.count('gold')).toBe(30);
+    expect(save.inventory.count('wood')).toBe(6);
+    expect(save.inventory.list().map(i => i.key).sort()).toEqual(['gold', 'wood']);
+    expect(save.inventory.list('place').map(i => i.key)).toEqual(expect.arrayContaining(['tree', 'oldJournal', 'toOverlook']));
+    expect(save.inventory.list('place').map(i => i.key)).not.toContain('frono');
+    expect(save.inventory.list('shop').map(i => [i.key, i.quantity])).toEqual([['axe', 1], ['wood', 20]]);
+    expect(save.place?.key).toBe('startLocation');
+  });
+
+  it('hides things that are not built yet', async () => {
+    const draft = { ...sawmill, status: EntityStatus.Draft };
+    const save = await world({ extra: [draft] }).saves.new();
+    expect(save.inventory.list('place').map(i => i.key)).not.toContain('sawmill');
+  });
+
+  it('available() lists what would start, with the most the player can afford', async () => {
+    const save = await world().saves.new();
+    const found = new Map(save.available().map(a => [a.action, a.max]));
+    expect(found.get('wood.buy')).toBe(6); // 30 gold at 5 each, 20 in stock
+    expect(found.get('axe.buy')).toBe(1);
+    expect(found.has('tree.harvest')).toBe(false); // no axe
+    expect(found.has('sawmill.produce')).toBe(false); // not built
+  });
+});
+
+describe('run', () => {
+  it('sends the shop row, applies the answer and reports merged changes', async () => {
+    const w = world();
+    const shopWood = w.row(L579.wood, inShop);
+    const gold = w.row(L579.gold);
+    w.backend.handlers.startProcess = async req =>
+      proc({
+        processGuid: req.processGuid,
+        quantity: 2,
+        changes: [
+          change(gold, { quantity: 20, qtyChg: -10 }),
+          change(shopWood, { quantity: 18, qtyChg: 0 }),
+          change(inv({ resourceLevelId: L579.wood, quantity: 2, parentInvGuid: PLAYER }), { qtyChg: 2 }),
+        ],
+      });
+    const save = await w.saves.new();
+    const result = await save.run('wood.buy', { quantity: 2 });
+    const [request] = argsOf(w.backend, 'startProcess') as [{ targetInvGuid: string; quantity: number }];
+    expect(request).toMatchObject({ targetInvGuid: shopWood.inventoryGuid, quantity: 2 });
+    expect(result.status).toBe('awarded');
+    expect(result.changes.map(c => [c.key, c.delta])).toEqual([['gold', -10], ['wood', 2]]);
+    expect(save.inventory.count('gold')).toBe(20);
+    expect(save.inventory.count('wood')).toBe(2);
+  });
+
+  it('refuses before any request when something is missing', async () => {
+    const w = world({ gold: 3 });
+    const save = await w.saves.new();
+    expect((await save.run('wood.buy')).reason?.code).toBe('missing_requirement');
+    expect((await save.run('tree.harvest')).reason?.code).toMatch(/^missing_/);
+    expect((await save.run('sawmill.produce')).reason?.code).toBe('target_missing');
+    expect((await save.run('wood.buy', { target: 'nope' })).reason?.code).toBe('target_missing');
+    expect(w.backend.calls).not.toContain('startProcess');
+  });
+
+  it('a harvest sends the gear that can do it', async () => {
+    const axe = inv({ resourceLevelId: L579.axe1, rscType: ResourceType.Gear, parentInvGuid: PLAYER });
+    const w = world({ extra: [axe] });
+    const save = await w.saves.new();
+    await save.run('tree.harvest');
+    const [request] = argsOf(w.backend, 'startProcess') as [{ inputs: Inventory[]; targetInvGuid: string }];
+    expect(request.inputs.map(i => i.inventoryGuid)).toEqual([axe.inventoryGuid]);
+    expect(request.targetInvGuid).toBe(w.row(L579.tree).inventoryGuid);
+  });
+
+  it('a build never names a target, even when one already stands there', async () => {
+    const w = world({ extra: [sawmill] });
+    const save = await w.saves.new();
+    await save.run('sawmill.build');
+    const [request] = argsOf(w.backend, 'startProcess') as [{ targetInvGuid: string }];
+    expect(request.targetInvGuid).toBe(NULL_GUID);
+  });
+
+  it('a second run of the same thing while the first is on its way is in_progress', async () => {
+    const w = world();
+    let answer: (p: Process) => void = () => undefined;
+    w.backend.handlers.startProcess = () => new Promise(resolve => (answer = resolve));
+    const save = await w.saves.new();
+    const first = save.run('wood.buy');
+    await Promise.resolve();
+    expect((await save.run('wood.buy')).reason?.code).toBe('in_progress');
+    answer(proc({ processGuid: 'p1' }));
+    expect((await first).status).toBe('awarded');
+  });
+
+  it('a server refusal is a result with its code; a Failed answer changes nothing', async () => {
+    const w = world();
+    const save = await w.saves.new();
+    w.backend.handlers.startProcess = async () => {
+      throw new BackendError('rejected', 'Save is busy.', { status: 400, code: 'SaveBusy' });
+    };
+    expect(await save.run('wood.buy')).toMatchObject({ status: 'failed', reason: { code: 'SaveBusy', message: 'Save is busy.' } });
+    w.backend.handlers.startProcess = async () =>
+      proc({ processGuid: 'p', status: EntityStatus.Failed, errMsg: 'No.', changes: [change(w.row(L579.gold), { quantity: 1, qtyChg: -29 })] });
+    expect(await save.run('wood.buy')).toMatchObject({ status: 'failed', changes: [], reason: { message: 'No.' } });
+    expect(save.inventory.count('gold')).toBe(30);
+  });
+
+  it('a lost answer throws, and the save is read again before it is used', async () => {
+    const w = world();
+    const save = await w.saves.new();
+    w.backend.handlers.startProcess = async () => {
+      throw new BackendError('unreachable', 'Offline.');
+    };
+    const paid = w.state.inventory.map(i => (i.resourceLevelId === L579.gold ? { ...i, quantity: 25 } : i));
+    w.backend.handlers.loadGame = async () => ({ ...w.state, inventory: paid });
+    expect((await rejection(save.run('wood.buy'))).kind).toBe('unreachable');
+    expect(save.inventory.count('gold')).toBe(25);
+  });
+
+  it('when that read fails too, the next call does it', async () => {
+    const w = world();
+    const save = await w.saves.new();
+    const offline = async (): Promise<never> => {
+      throw new BackendError('unreachable', 'Offline.');
+    };
+    w.backend.handlers.startProcess = offline;
+    w.backend.handlers.loadGame = offline;
+    await rejection(save.run('wood.buy'));
+    w.backend.handlers.loadGame = async () => w.state;
+    w.backend.handlers.startProcess = async req => proc({ processGuid: req.processGuid });
+    w.backend.calls.length = w.backend.callArgs.length = 0;
+    expect((await save.run('wood.buy')).status).toBe('awarded');
+    expect(w.backend.calls).toEqual(['loadGame', 'inventoryForLocation', 'startProcess']);
+  });
+
+  it('throws for an unknown action and a bad quantity', async () => {
+    const save = await world().saves.new();
+    expect((await rejection(save.run('axe.eat'))).kind).toBe('precondition');
+    expect((await rejection(save.run('toString'))).kind).toBe('precondition');
+    expect((await rejection(save.run('wood.buy', { quantity: 0 }))).kind).toBe('precondition');
+  });
+
+  it('travel reads the new place', async () => {
+    const w = world();
+    const save = await w.saves.new();
+    const there = 'overlook-guid';
+    w.backend.handlers.startProcess = async req =>
+      proc({ processGuid: req.processGuid, changes: [change(w.row(L579.frono), { parentInvGuid: there })] });
+    w.backend.handlers.inventoryForLocation = async () => [inv({ resourceLevelId: L579.stone, parentInvGuid: there })];
+    await save.run('toOverlook.travel');
+    expect(argsOf(w.backend, 'inventoryForLocation')).toEqual([there]);
+    expect(save.inventory.list('place').map(i => i.key)).toEqual(['sharpeningStone']);
+  });
+
+  it('applies what automatic actions paid in the same answer', async () => {
+    const w = world();
+    const gold = w.row(L579.gold);
+    w.backend.handlers.startProcess = async req =>
+      proc({
+        processGuid: req.processGuid,
+        changes: [change(gold, { quantity: 25, qtyChg: -5 })],
+        autoProcesses: [proc({ processGuid: 'auto', changes: [change(gold, { quantity: 26, qtyChg: 1 })] })],
+      });
+    const save = await w.saves.new();
+    const result = await save.run('wood.buy');
+    expect(result.changes).toMatchObject([{ key: 'gold', delta: -5 }]); // the action's own
+    expect(save.inventory.count('gold')).toBe(26);
+  });
+});
+
+describe('timed actions', () => {
+  async function running() {
+    const w = world({ config: timed, extra: [sawmill, placeWood] });
+    const save = await w.saves.new();
+    w.backend.handlers.startProcess = async req =>
+      proc({
+        processGuid: 'timed-1',
+        status: EntityStatus.Active,
+        workflowGuid: req.workflowGuid,
+        targetInvGuid: req.targetInvGuid,
+        createdOnMs: T0,
+        changes: [change(placeWood, { quantity: 4, qtyChg: -2 })],
+      });
+    const result = await save.run('sawmill.produce');
+    return { ...w, save, result };
+  }
+
+  it('run is active, the timer counts down, collect waits until it is due', async () => {
+    const { backend, save, result } = await running();
+    expect(result.reason).toBeUndefined();
+    expect(result).toMatchObject({ status: 'active', processId: 'timed-1' });
+    backend.clockMs = T0 + 4000;
+    expect(save.processes).toMatchObject([{ id: 'timed-1', action: 'sawmill.produce', remaining: 6, progress: 0.4, due: false, needsCollect: true }]);
+    expect((await save.run('sawmill.produce')).reason?.code).toBe('in_progress');
+    expect((await save.collect('timed-1')).status).toBe('active');
+    expect(backend.calls).not.toContain('advanceProcess');
+
+    backend.clockMs = T0 + 10_000;
+    expect(save.processes[0]).toMatchObject({ remaining: 0, due: true });
+    const lumber = inv({ resourceLevelId: L579.lumber, quantity: 1, parentInvGuid: PLAYER });
+    backend.handlers.advanceProcess = async id => proc({ processGuid: id, changes: [change(lumber, { qtyChg: 1 })] });
+    const [first, second] = await Promise.all([save.collect('timed-1'), save.collect('timed-1')]);
+    expect(first).toMatchObject({ status: 'awarded', changes: [{ key: 'lumber', delta: 1 }] });
+    expect(second).toBe(first);
+    expect(backend.calls.filter(m => m === 'advanceProcess')).toHaveLength(1);
+    expect(save.inventory.count('lumber')).toBe(1);
+    expect(save.processes).toEqual([]);
+  });
+
+  it('when the server says not yet, the process is not due again until a pause has passed', async () => {
+    const { backend, save } = await running();
+    backend.clockMs = T0 + 10_000;
+    backend.handlers.advanceProcess = async id =>
+      proc({ processGuid: id, status: EntityStatus.Active, createdOnMs: T0, workflowGuid: contract.actions['sawmill.produce'].workflowGuid });
+    expect((await save.collect('timed-1')).status).toBe('active');
+    expect(save.processes[0].due).toBe(false);
+    backend.clockMs += 1000;
+    expect(save.processes[0].due).toBe(true);
+  });
+
+  it('a refused collect is failed and the process is gone; an unknown id throws', async () => {
+    const { backend, save } = await running();
+    backend.clockMs = T0 + 10_000;
+    backend.handlers.advanceProcess = async () => {
+      throw new BackendError('rejected', 'Gone.', { status: 400 });
+    };
+    expect(await save.collect('timed-1')).toMatchObject({ status: 'failed', reason: { code: 'rejected' } });
+    expect((await rejection(save.collect('timed-1'))).kind).toBe('precondition');
+  });
+});
+
+describe('turn-based games', () => {
+  it('endTurn moves the turn, settles processes and counts turns left', async () => {
+    const w = world({
+      config: c => {
+        c.isTurnBased = true;
+        Object.assign(findWorkflow(c, L579.sawmill, WorkflowType.Produce), { durationTurns: 2 });
+      },
+      state: {
+        currentTurn: 1,
+        processes: [proc({ processGuid: 't1', status: EntityStatus.Active, procType: ProcessType.IsTurnBased, startTurn: 1, totalTurns: 2 })],
+      },
+    });
+    const save = await w.saves.new();
+    expect(save.processes[0]).toMatchObject({ remaining: 2, due: false });
+    w.backend.handlers.endTurn = async () => ({ currentTurn: 2, processes: [] });
+    expect(await save.endTurn()).toEqual([]);
+    expect(save.turn).toBe(2);
+    expect(save.processes[0]).toMatchObject({ remaining: 1, progress: 0.5 });
+  });
+
+  it('endTurn in a real-time game is a precondition error', async () => {
+    const save = await world().saves.new();
+    expect((await rejection(save.endTurn())).kind).toBe('precondition');
+  });
+});
+
+describe('opening saves', () => {
+  it('loads the latest save and settles it, or starts one when there is none', async () => {
+    const w = world();
+    await w.saves.latestOrNew();
+    expect(w.backend.calls).toEqual(['latestGame', 'getGameConfig', 'newGame', 'inventoryForLocation']);
+    w.backend.calls.length = w.backend.callArgs.length = 0;
+    w.backend.handlers.latestGame = async () => 42;
+    await w.saves.latestOrNew();
+    expect(w.backend.calls).toEqual(['latestGame', 'loadGame', 'inventoryForLocation', 'catchUp']);
+  });
+
+  it('only the last opened save can act', async () => {
+    const w = world();
+    const first = await w.saves.new();
+    const second = await w.saves.reset(first.id);
+    expect((await rejection(first.run('wood.buy'))).kind).toBe('precondition');
+    expect((await second.run('wood.buy')).status).toBe('awarded');
+  });
+
+  it('refuses a save of another game', async () => {
+    const w = world({ state: { gameConfigId: 8 } });
+    expect((await rejection(w.saves.load(42))).message).toMatch(/another game/);
+  });
+});

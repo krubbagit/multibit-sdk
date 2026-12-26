@@ -1,0 +1,12 @@
+{
+  "name": "multibit-example-vanilla",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "predev": "node copy-sdk.mjs",
+    "dev": "vite --port 5173 --strictPort",
+    "build": "node copy-sdk.mjs && vite build --target es2022"
+  },
+  "devDependencies": { "vite": "^5.4.0" }
+}

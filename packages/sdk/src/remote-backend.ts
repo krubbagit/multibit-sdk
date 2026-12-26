@@ -1,0 +1,239 @@
+// RemoteBackend: the GameBackend port over the MultiBit HTTP API.
+
+import type {
+  AdvanceProcessRequest,
+  EndTurnResult,
+  GameConfig,
+  GameState,
+  Guid,
+  Inventory,
+  NewGameOptions,
+  Process,
+  StartProcessRequest,
+} from './domain';
+import { BackendError } from './errors';
+import type { AuthPort, BackendClock, GameBackend } from './port';
+import { createRemoteClock } from './clock';
+import { createRemoteHttp, type RemoteHttp, type TokenStore } from './http';
+import { checkToken } from './token-check';
+import {
+  cacheableWireProcess,
+  dropInputEchoes,
+  latestServerNow,
+  mapEndTurn,
+  mapGameConfig,
+  mapGameState,
+  mapInventory,
+  mapProcess,
+  toWireAdvance,
+  toWireStart,
+  wireProcessesIn,
+} from './wire';
+
+export interface RemoteBackendOptions {
+  baseUrl: string;
+  fetchImpl?: typeof fetch;
+  tokens: TokenStore;
+  /** Local clock source for skew maths; injectable for tests. */
+  nowFn?: () => number;
+}
+
+export class RemoteBackend implements GameBackend {
+  readonly id = 'remote';
+  readonly clock: BackendClock;
+  readonly auth: AuthPort;
+
+  private readonly http: RemoteHttp;
+  /** playerRscLvlId of configs read in this instance, so `newGame` need not fetch twice. */
+  private readonly knownPlayerLevel = new Map<number, number | undefined>();
+  /**
+   * Last known wire view of each process this instance has seen. The server echoes the PUT body
+   *, so an advance must carry the process's own fields; the port stays
+   * backend-neutral by keeping them here. Wire processes only, never the token.
+   */
+  private readonly processCache = new Map<string, Record<string, unknown>>();
+  /**
+   * The game state of the most recent successful `loadGame` / `newGame`. The server persists a new
+   * process with `dto.GameStateId`, so Start and Advance bodies must carry it;
+   * the port's request types stay free of it because a local backend owns its single game.
+   */
+  private currentGameStateId: number | undefined;
+
+  constructor(options: RemoteBackendOptions) {
+    this.http = createRemoteHttp({
+      baseUrl: options.baseUrl,
+      fetchImpl: options.fetchImpl,
+      tokens: options.tokens,
+    });
+    this.clock = createRemoteClock(options.nowFn);
+    const tokens = this.http.tokens;
+    this.auth = {
+      hasCredentials: () => !!tokens.get(),
+      clear: () => tokens.clear(),
+    };
+  }
+
+  async getGameConfig(gameConfigId: number): Promise<GameConfig> {
+    const raw = await this.http.sendRequired<unknown>({
+      method: 'GET',
+      path: `/GameConfig/${gameConfigId}`,
+      auth: 'optional',
+    });
+    const config = mapGameConfig(raw);
+    this.knownPlayerLevel.set(config.gameConfigId, config.playerRscLvlId);
+    return config;
+  }
+
+  async loadGame(gameStateId: number): Promise<GameState> {
+    this.requireIdentity();
+    const raw = await this.http.sendRequired<unknown>({ method: 'GET', path: `/GameState/${gameStateId}` });
+    return this.acceptState(raw);
+  }
+
+  async newGame(gameConfigId: number, opts: NewGameOptions = {}): Promise<GameState> {
+    this.requireIdentity();
+    let playerRscLvlId = opts.playerRscLvlId;
+    if (playerRscLvlId === undefined) {
+      if (!this.knownPlayerLevel.has(gameConfigId)) await this.getGameConfig(gameConfigId);
+      playerRscLvlId = this.knownPlayerLevel.get(gameConfigId);
+      if (playerRscLvlId === undefined) {
+        throw new BackendError(
+          'precondition',
+          'This game has no default player character, so a save cannot be started without playerRscLvlId.',
+        );
+      }
+    }
+    const body: { gameConfigId: number; name?: string; playerRscLvlId?: number } = { gameConfigId };
+    if (opts.name !== undefined && opts.name.trim()) body.name = opts.name.trim();
+    // The server falls back to the config's own player when none is sent; only send what the
+    // caller supplied, so the payload matches the built-in client's `{gameConfigId, name}` for such configs.
+    if (opts.playerRscLvlId !== undefined) body.playerRscLvlId = opts.playerRscLvlId;
+    const raw = await this.http.sendRequired<unknown>({ method: 'POST', path: '/GameState', body });
+    return this.acceptState(raw);
+  }
+
+  async latestGame(gameConfigId: number): Promise<number | undefined> {
+    this.requireIdentity();
+    const id = await this.http.send<unknown>({ method: 'GET', path: `/GameState/latestForGame/${gameConfigId}` });
+    if (id === undefined) return undefined;
+    if (typeof id !== 'number') throw new BackendError('invalid-response', 'The API returned an invalid save id.');
+    return id;
+  }
+
+  async resetGame(gameStateId: number): Promise<GameState> {
+    this.requireIdentity();
+    const raw = await this.http.sendRequired<unknown>({ method: 'GET', path: `/GameState/reset/${gameStateId}` });
+    return this.acceptState(raw);
+  }
+
+  async catchUp(): Promise<Process[]> {
+    this.requireIdentity();
+    const raw = await this.http.send<unknown>({ method: 'GET', path: '/Processes/updateProcesses' });
+    if (raw === undefined) return [];
+    if (!Array.isArray(raw)) {
+      throw new BackendError('invalid-response', 'The API returned an invalid process list.');
+    }
+    const processes = raw.map(mapProcess);
+    this.clock.observe(latestServerNow(processes));
+    this.remember(raw);
+    return processes;
+  }
+
+  async startProcess(req: StartProcessRequest): Promise<Process> {
+    this.requireIdentity();
+    const gameStateId = this.requireGameStateId();
+    const raw = await this.http.sendRequired<unknown>({
+      method: 'POST',
+      path: '/Processes',
+      body: toWireStart(req, gameStateId),
+    });
+    return dropInputEchoes(this.acceptProcess(raw), req);
+  }
+
+  async advanceProcess(processGuid: Guid, req: AdvanceProcessRequest): Promise<Process> {
+    this.requireIdentity();
+    const cached = this.processCache.get(processGuid);
+    if (!cached) {
+      throw new BackendError('precondition', `Unknown process ${processGuid}; it was not seen by this session.`);
+    }
+    const gameStateId = typeof cached.gameStateId === 'number' ? cached.gameStateId : this.requireGameStateId();
+    const raw = await this.http.sendRequired<unknown>({
+      method: 'PUT',
+      path: `/Processes/${encodeURIComponent(processGuid)}`,
+      body: toWireAdvance(cached, req, gameStateId),
+    });
+    return this.acceptProcess(raw);
+  }
+
+  async endTurn(): Promise<EndTurnResult> {
+    this.requireIdentity();
+    const raw = await this.http.sendRequired<unknown>({ method: 'GET', path: '/Processes/endTurn' });
+    const result = mapEndTurn(raw);
+    this.clock.observe(latestServerNow(result.processes));
+    this.remember((raw as { processes: unknown[] }).processes);
+    return result;
+  }
+
+  async inventoryForLocation(locationInvGuid: Guid): Promise<Inventory[]> {
+    this.requireIdentity();
+    if (!locationInvGuid) throw new BackendError('precondition', 'A location is required to read its inventory.');
+    const raw = await this.http.send<unknown>({
+      method: 'GET',
+      path: `/Inventories/forLocation/${encodeURIComponent(locationInvGuid)}`,
+    });
+    if (raw === undefined) return [];
+    if (!Array.isArray(raw)) throw new BackendError('invalid-response', 'The API returned an invalid inventory list.');
+    return raw.map(mapInventory);
+  }
+
+  /** Throws `auth` before any request when the stored token cannot possibly work. */
+  private requireIdentity(): void {
+    const check = checkToken(this.http.tokens.get(), this.clock.now());
+    if (check.ok) return;
+    const message =
+      check.reason === 'missing'
+        ? 'Sign-in required: no token is stored.'
+        : check.reason === 'expired'
+          ? 'Your session token has expired (sign in again).'
+          : 'Your session token is not valid (sign in again).';
+    throw new BackendError('auth', message);
+  }
+
+  private requireGameStateId(): number {
+    if (this.currentGameStateId === undefined) throw new BackendError('precondition', 'No game loaded');
+    return this.currentGameStateId;
+  }
+
+  private acceptProcess(raw: unknown): Process {
+    const process = mapProcess(raw);
+    this.clock.observe(latestServerNow([process]));
+    this.remember(raw);
+    return process;
+  }
+
+  /** Records the wire view of every process in a response (and its system-triggered children). */
+  private remember(raw: unknown): void {
+    const items = Array.isArray(raw) ? raw : [raw];
+    for (const item of items) {
+      for (const w of wireProcessesIn(item)) {
+        const view = cacheableWireProcess(w);
+        if (view) this.processCache.set(view.processGuid as string, view);
+      }
+    }
+  }
+
+  /** Maps a state response, persists the swapped JWT, and strips it from what crosses the port. */
+  private acceptState(raw: unknown): GameState {
+    const { state, jwtToken } = mapGameState(raw);
+    this.remember((raw as { processes?: unknown }).processes ?? []);
+    if (jwtToken) {
+      try {
+        this.http.tokens.set(jwtToken);
+      } catch {
+        throw new BackendError('precondition', 'Could not store the game session token in this browser.');
+      }
+    }
+    this.currentGameStateId = state.gameStateId;
+    return state;
+  }
+}

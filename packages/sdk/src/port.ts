@@ -1,0 +1,56 @@
+// The GameBackend port: the one seam between the SDK's client and wherever the game runs.
+// RemoteBackend implements it over HTTP; FakeBackend implements it for tests.
+
+import type {
+  AdvanceProcessRequest,
+  EndTurnResult,
+  GameConfig,
+  GameState,
+  Guid,
+  Inventory,
+  NewGameOptions,
+  Process,
+  StartProcessRequest,
+} from './domain';
+
+/** The one source of "now" for timers. UI timers use this, never `Date.now()`. */
+export interface BackendClock {
+  /** Epoch ms on the AUTHORITY's clock. */
+  now(): number;
+  /** Update the skew from a server timestamp. `undefined` is ignored. */
+  observe(serverNowMs: number | undefined): void;
+}
+
+export interface AuthPort {
+  hasCredentials(): boolean;
+  clear(): void;
+}
+
+export interface SessionApi {
+  getGameConfig(gameConfigId: number): Promise<GameConfig>;
+  newGame(gameConfigId: number, opts?: NewGameOptions): Promise<GameState>;
+  loadGame(gameStateId: number): Promise<GameState>;
+  /** Remote: GET Processes/updateProcesses. The game state comes from the (swapped) token. */
+  catchUp(): Promise<Process[]>;
+  /** Deletes the save and starts a fresh one of the same game; the new save has a new id. */
+  resetGame(gameStateId: number): Promise<GameState>;
+  /** Id of the caller's most recent runnable save of a game, or undefined when there is none. */
+  latestGame(gameConfigId: number): Promise<number | undefined>;
+}
+
+export interface ProcessApi {
+  startProcess(req: StartProcessRequest): Promise<Process>;
+  advanceProcess(processGuid: Guid, req: AdvanceProcessRequest): Promise<Process>;
+  endTurn(): Promise<EndTurnResult>;
+}
+
+export interface WorldApi {
+  inventoryForLocation(locationInvGuid: Guid): Promise<Inventory[]>;
+}
+
+export interface GameBackend extends SessionApi, ProcessApi, WorldApi {
+  /** Diagnostics and logging only. */
+  readonly id: string;
+  readonly clock: BackendClock;
+  readonly auth: AuthPort;
+}

@@ -1,0 +1,738 @@
+{
+ "connections": [],
+ "gameConfigId": 9001,
+ "hoursPerTurn": 1,
+ "isPublic": false,
+ "isTurnBased": false,
+ "name": "Synthetic Rules",
+ "organizationId": 19,
+ "playerRscLvlId": 1001,
+ "pubLvl": 1,
+ "resources": [
+  {
+   "isUnique": false,
+   "lvlOneId": 1001,
+   "name": "Hero",
+   "resourceId": 100,
+   "resourceLevels": [
+    {
+     "cap": 10,
+     "effName": "Hero",
+     "isUnique": false,
+     "level": 1,
+     "resourceId": 100,
+     "resourceLevelId": 1001,
+     "rscType": 7,
+     "status": 2,
+     "tags": [
+      {
+       "group": "attribute",
+       "max": 100,
+       "name": "Strength",
+       "resourceLevelId": 1001,
+       "resourceTagId": 1,
+       "status": 2,
+       "tagId": 5,
+       "value": 3
+      }
+     ],
+     "workflows": []
+    }
+   ],
+   "rscType": 7,
+   "status": 2,
+   "tags": []
+  },
+  {
+   "isUnique": false,
+   "lvlOneId": 1101,
+   "name": "Gold",
+   "resourceId": 101,
+   "resourceLevels": [
+    {
+     "cap": 0,
+     "effName": "Gold",
+     "isUnique": false,
+     "level": 1,
+     "resourceId": 101,
+     "resourceLevelId": 1101,
+     "rscType": 1,
+     "status": 2,
+     "tags": [],
+     "workflows": []
+    }
+   ],
+   "rscType": 1,
+   "status": 2,
+   "tags": []
+  },
+  {
+   "isUnique": true,
+   "lvlOneId": 1201,
+   "name": "Sword",
+   "resourceId": 102,
+   "resourceLevels": [
+    {
+     "cap": 0,
+     "effName": "Sword",
+     "isUnique": true,
+     "level": 1,
+     "resourceId": 102,
+     "resourceLevelId": 1201,
+     "rscType": 3,
+     "status": 2,
+     "tags": [
+      {
+       "group": "capability",
+       "max": 100,
+       "name": "Cutting",
+       "resourceLevelId": 1201,
+       "resourceTagId": 2,
+       "status": 2,
+       "tagId": 7,
+       "value": 1
+      },
+      {
+       "group": "attribute",
+       "max": 100,
+       "name": "Strength",
+       "resourceLevelId": 1201,
+       "resourceTagId": 3,
+       "status": 2,
+       "tagId": 5,
+       "value": 2
+      }
+     ],
+     "workflows": []
+    },
+    {
+     "cap": 0,
+     "effName": "Sword",
+     "isUnique": true,
+     "level": 2,
+     "resourceId": 102,
+     "resourceLevelId": 1202,
+     "rscType": 3,
+     "status": 2,
+     "tags": [
+      {
+       "group": "capability",
+       "max": 100,
+       "name": "Cutting",
+       "resourceLevelId": 1202,
+       "resourceTagId": 4,
+       "status": 2,
+       "tagId": 7,
+       "value": 1
+      },
+      {
+       "group": "attribute",
+       "max": 100,
+       "name": "Strength",
+       "resourceLevelId": 1202,
+       "resourceTagId": 5,
+       "status": 2,
+       "tagId": 5,
+       "value": 4
+      }
+     ],
+     "workflows": []
+    }
+   ],
+   "rscType": 3,
+   "status": 2,
+   "tags": []
+  },
+  {
+   "isUnique": false,
+   "lvlOneId": 1301,
+   "name": "Cooking",
+   "resourceId": 103,
+   "resourceLevels": [
+    {
+     "cap": 0,
+     "effName": "Cooking",
+     "isUnique": false,
+     "level": 1,
+     "resourceId": 103,
+     "resourceLevelId": 1301,
+     "rscType": 4,
+     "status": 2,
+     "tags": [],
+     "workflows": []
+    },
+    {
+     "cap": 0,
+     "effName": "Cooking",
+     "isUnique": false,
+     "level": 2,
+     "resourceId": 103,
+     "resourceLevelId": 1302,
+     "rscType": 4,
+     "status": 2,
+     "tags": [],
+     "workflows": []
+    }
+   ],
+   "rscType": 4,
+   "status": 2,
+   "tags": []
+  },
+  {
+   "isUnique": false,
+   "lvlOneId": 1401,
+   "name": "Stew",
+   "resourceId": 104,
+   "resourceLevels": [
+    {
+     "cap": 0,
+     "effName": "Stew",
+     "isUnique": false,
+     "level": 1,
+     "resourceId": 104,
+     "resourceLevelId": 1401,
+     "rscType": 20,
+     "status": 2,
+     "tags": [],
+     "workflows": [
+      {
+       "autoAward": true,
+       "autoExec": false,
+       "cooldown": 30,
+       "durationSecs": 0,
+       "durationTurns": 0,
+       "name": "Cook",
+       "quickAction": false,
+       "resourceLevelId": 1401,
+       "status": 2,
+       "sysTrigger": 0,
+       "workflowGuid": "00000000-0000-4000-8000-000000000001",
+       "workflowSpecs": [
+        {
+         "chance": 100,
+         "isConsumed": false,
+         "quantity": 1,
+         "resourceLevelId": 1301,
+         "resourceName": "Cooking",
+         "specType": 2,
+         "status": 2,
+         "whichInv": 1,
+         "workflowGuid": "00000000-0000-4000-8000-000000000001",
+         "workflowSpecId": 90001
+        },
+        {
+         "chance": 100,
+         "isConsumed": true,
+         "quantity": 1,
+         "resourceLevelId": 1411,
+         "resourceName": "Salt",
+         "specType": 50,
+         "status": 2,
+         "whichInv": 2,
+         "workflowGuid": "00000000-0000-4000-8000-000000000001",
+         "workflowSpecId": 90002
+        },
+        {
+         "chance": 100,
+         "isConsumed": true,
+         "quantity": 2,
+         "resourceLevelId": 1101,
+         "resourceName": "Gold",
+         "specType": 1,
+         "status": 2,
+         "whichInv": 2,
+         "workflowGuid": "00000000-0000-4000-8000-000000000001",
+         "workflowSpecId": 90003
+        },
+        {
+         "chance": 100,
+         "isConsumed": false,
+         "quantity": 1,
+         "resourceLevelId": 1401,
+         "resourceName": "Stew",
+         "specType": 7,
+         "status": 2,
+         "whichInv": 3,
+         "workflowGuid": "00000000-0000-4000-8000-000000000001",
+         "workflowSpecId": 90004
+        }
+       ],
+       "workflowType": 4
+      }
+     ]
+    }
+   ],
+   "rscType": 20,
+   "status": 2,
+   "tags": []
+  },
+  {
+   "isUnique": false,
+   "lvlOneId": 1411,
+   "name": "Salt",
+   "resourceId": 105,
+   "resourceLevels": [
+    {
+     "cap": 0,
+     "effName": "Salt",
+     "isUnique": false,
+     "level": 1,
+     "resourceId": 105,
+     "resourceLevelId": 1411,
+     "rscType": 20,
+     "status": 2,
+     "tags": [],
+     "workflows": []
+    }
+   ],
+   "rscType": 20,
+   "status": 2,
+   "tags": []
+  },
+  {
+   "isUnique": false,
+   "lvlOneId": 2601,
+   "name": "Machine",
+   "resourceId": 106,
+   "resourceLevels": [
+    {
+     "cap": 0,
+     "effName": "Machine",
+     "isUnique": false,
+     "level": 1,
+     "resourceId": 106,
+     "resourceLevelId": 2601,
+     "rscType": 23,
+     "status": 2,
+     "tags": [],
+     "workflows": [
+      {
+       "autoAward": true,
+       "autoExec": false,
+       "cooldown": 0,
+       "durationSecs": 0,
+       "durationTurns": 0,
+       "name": "Draft Harvest",
+       "quickAction": false,
+       "resourceLevelId": 2601,
+       "status": 1,
+       "sysTrigger": 0,
+       "workflowGuid": "00000000-0000-4000-8000-000000000010",
+       "workflowSpecs": [],
+       "workflowType": 7
+      },
+      {
+       "autoAward": true,
+       "autoExec": false,
+       "cooldown": 0,
+       "durationSecs": 0,
+       "durationTurns": 0,
+       "name": "Auto Reaction",
+       "quickAction": false,
+       "resourceLevelId": 2601,
+       "status": 2,
+       "sysTrigger": 1,
+       "workflowGuid": "00000000-0000-4000-8000-000000000011",
+       "workflowSpecs": [],
+       "workflowType": 4
+      },
+      {
+       "autoAward": true,
+       "autoExec": false,
+       "cooldown": 0,
+       "durationSecs": 0,
+       "durationTurns": 0,
+       "name": "Finish",
+       "quickAction": false,
+       "resourceLevelId": 2601,
+       "status": 2,
+       "sysTrigger": 3,
+       "workflowGuid": "00000000-0000-4000-8000-000000000012",
+       "workflowSpecs": [],
+       "workflowType": 12
+      },
+      {
+       "autoAward": true,
+       "autoExec": false,
+       "cooldown": 0,
+       "durationSecs": 0,
+       "durationTurns": 0,
+       "name": "Open Lid",
+       "quickAction": false,
+       "resourceLevelId": 2601,
+       "status": 2,
+       "sysTrigger": 0,
+       "workflowGuid": "00000000-0000-4000-8000-000000000013",
+       "workflowSpecs": [
+        {
+         "chance": 100,
+         "isConsumed": false,
+         "quantity": 1,
+         "resourceLevelId": 1101,
+         "resourceName": "Gold",
+         "specType": 7,
+         "status": 2,
+         "whichInv": 2,
+         "workflowGuid": "00000000-0000-4000-8000-000000000013",
+         "workflowSpecId": 90005
+        }
+       ],
+       "workflowType": 1
+      }
+     ]
+    }
+   ],
+   "rscType": 23,
+   "status": 2,
+   "tags": []
+  },
+  {
+   "isUnique": false,
+   "lvlOneId": 1601,
+   "name": "Treasure Chest",
+   "resourceId": 107,
+   "resourceLevels": [
+    {
+     "cap": 5,
+     "effName": "Treasure Chest",
+     "isUnique": false,
+     "level": 1,
+     "resourceId": 107,
+     "resourceLevelId": 1601,
+     "rscType": 22,
+     "status": 2,
+     "tags": [],
+     "workflows": []
+    }
+   ],
+   "rscType": 22,
+   "status": 2,
+   "tags": []
+  },
+  {
+   "isUnique": false,
+   "lvlOneId": 1701,
+   "name": "Small Box",
+   "resourceId": 108,
+   "resourceLevels": [
+    {
+     "cap": 0,
+     "effName": "Small Box",
+     "isUnique": false,
+     "level": 1,
+     "resourceId": 108,
+     "resourceLevelId": 1701,
+     "rscType": 22,
+     "status": 2,
+     "tags": [],
+     "workflows": []
+    }
+   ],
+   "rscType": 22,
+   "status": 2,
+   "tags": []
+  },
+  {
+   "isUnique": false,
+   "lvlOneId": 1801,
+   "name": "Shop Icon",
+   "resourceId": 109,
+   "resourceLevels": [
+    {
+     "cap": 0,
+     "effName": "Shop Icon",
+     "isUnique": false,
+     "level": 1,
+     "resourceId": 109,
+     "resourceLevelId": 1801,
+     "rscType": 54,
+     "status": 2,
+     "tags": [],
+     "workflows": []
+    }
+   ],
+   "rscType": 54,
+   "status": 2,
+   "tags": []
+  },
+  {
+   "isUnique": false,
+   "lvlOneId": 1901,
+   "name": "Journal Icon",
+   "resourceId": 110,
+   "resourceLevels": [
+    {
+     "cap": 0,
+     "effName": "Journal Icon",
+     "isUnique": false,
+     "level": 1,
+     "resourceId": 110,
+     "resourceLevelId": 1901,
+     "rscType": 51,
+     "status": 2,
+     "tags": [],
+     "workflows": [
+      {
+       "autoAward": true,
+       "autoExec": false,
+       "cooldown": 0,
+       "durationSecs": 0,
+       "durationTurns": 0,
+       "name": "Open Journal",
+       "quickAction": false,
+       "resourceLevelId": 1901,
+       "status": 2,
+       "sysTrigger": 0,
+       "workflowGuid": "00000000-0000-4000-8000-000000000020",
+       "workflowSpecs": [],
+       "workflowType": 1
+      }
+     ]
+    }
+   ],
+   "rscType": 51,
+   "status": 2,
+   "tags": []
+  },
+  {
+   "isUnique": false,
+   "lvlOneId": 2001,
+   "meta": "{\"canTx\":1,\"canDrag\":1}",
+   "name": "Pebble",
+   "resourceId": 111,
+   "resourceLevels": [
+    {
+     "cap": 0,
+     "effName": "Pebble",
+     "isUnique": false,
+     "level": 1,
+     "resourceId": 111,
+     "resourceLevelId": 2001,
+     "rscType": 20,
+     "status": 2,
+     "tags": [],
+     "workflows": []
+    }
+   ],
+   "rscType": 20,
+   "status": 2,
+   "tags": []
+  },
+  {
+   "isUnique": false,
+   "lvlOneId": 2101,
+   "meta": "{\"canTx\":1,\"noDrop\":1}",
+   "name": "Quest Token",
+   "resourceId": 112,
+   "resourceLevels": [
+    {
+     "cap": 0,
+     "effName": "Quest Token",
+     "isUnique": false,
+     "level": 1,
+     "resourceId": 112,
+     "resourceLevelId": 2101,
+     "rscType": 14,
+     "status": 2,
+     "tags": [],
+     "workflows": []
+    }
+   ],
+   "rscType": 14,
+   "status": 2,
+   "tags": []
+  },
+  {
+   "isUnique": false,
+   "lvlOneId": 2201,
+   "name": "Village",
+   "resourceId": 113,
+   "resourceLevels": [
+    {
+     "cap": 0,
+     "effName": "Village",
+     "isUnique": false,
+     "level": 1,
+     "resourceId": 113,
+     "resourceLevelId": 2201,
+     "rscType": 13,
+     "status": 2,
+     "tags": [],
+     "workflows": []
+    }
+   ],
+   "rscType": 13,
+   "status": 2,
+   "tags": []
+  },
+  {
+   "isUnique": false,
+   "lvlOneId": 2301,
+   "name": "Strong Door",
+   "resourceId": 114,
+   "resourceLevels": [
+    {
+     "cap": 0,
+     "effName": "Strong Door",
+     "isUnique": false,
+     "level": 1,
+     "resourceId": 114,
+     "resourceLevelId": 2301,
+     "rscType": 12,
+     "status": 2,
+     "tags": [],
+     "workflows": [
+      {
+       "autoAward": true,
+       "autoExec": false,
+       "cooldown": 0,
+       "durationSecs": 0,
+       "durationTurns": 0,
+       "name": "Break",
+       "quickAction": false,
+       "resourceLevelId": 2301,
+       "status": 2,
+       "sysTrigger": 0,
+       "workflowGuid": "00000000-0000-4000-8000-000000000030",
+       "workflowSpecs": [
+        {
+         "chance": 100,
+         "isConsumed": false,
+         "quantity": 5,
+         "specType": 5,
+         "status": 2,
+         "tagGroup": "attribute",
+         "tagId": 5,
+         "tagName": "Strength",
+         "tagOperator": ">=",
+         "whichInv": 1,
+         "workflowGuid": "00000000-0000-4000-8000-000000000030",
+         "workflowSpecId": 90006
+        },
+        {
+         "chance": 100,
+         "isConsumed": false,
+         "quantity": 1,
+         "specType": 4,
+         "status": 2,
+         "tagGroup": "capability",
+         "tagId": 7,
+         "tagName": "Cutting",
+         "tagOperator": "y",
+         "whichInv": 1,
+         "workflowGuid": "00000000-0000-4000-8000-000000000030",
+         "workflowSpecId": 90007
+        },
+        {
+         "chance": 100,
+         "isConsumed": false,
+         "quantity": 3,
+         "resourceLevelId": 1101,
+         "resourceName": "Gold",
+         "specType": 7,
+         "status": 2,
+         "whichInv": 3,
+         "workflowGuid": "00000000-0000-4000-8000-000000000030",
+         "workflowSpecId": 90008
+        }
+       ],
+       "workflowType": 7
+      }
+     ]
+    }
+   ],
+   "rscType": 12,
+   "status": 2,
+   "tags": []
+  },
+  {
+   "isUnique": true,
+   "lvlOneId": 2501,
+   "name": "Hut",
+   "resourceId": 115,
+   "resourceLevels": [
+    {
+     "cap": 0,
+     "effName": "Hut",
+     "isUnique": true,
+     "level": 1,
+     "resourceId": 115,
+     "resourceLevelId": 2501,
+     "rscType": 2,
+     "status": 2,
+     "tags": [],
+     "workflows": [
+      {
+       "autoAward": true,
+       "autoExec": false,
+       "cooldown": 0,
+       "durationSecs": 0,
+       "durationTurns": 0,
+       "name": "Build Hut",
+       "quickAction": false,
+       "resourceLevelId": 2501,
+       "status": 2,
+       "sysTrigger": 0,
+       "workflowGuid": "00000000-0000-4000-8000-000000000040",
+       "workflowSpecs": [
+        {
+         "chance": 100,
+         "isConsumed": true,
+         "quantity": 3,
+         "resourceLevelId": 1101,
+         "resourceName": "Gold",
+         "specType": 1,
+         "status": 2,
+         "whichInv": 2,
+         "workflowGuid": "00000000-0000-4000-8000-000000000040",
+         "workflowSpecId": 90009
+        }
+       ],
+       "workflowType": 10
+      }
+     ]
+    }
+   ],
+   "rscType": 2,
+   "status": 2,
+   "tags": []
+  }
+ ],
+ "screenHeight": 800,
+ "screenWidth": 1200,
+ "secPerHour": 1,
+ "startResources": [],
+ "status": 2,
+ "tags": [
+  {
+   "group": "attribute",
+   "name": "Strength",
+   "status": 2,
+   "tagId": 5
+  },
+  {
+   "group": "capability",
+   "name": "Cutting",
+   "status": 2,
+   "tagId": 7
+  }
+ ],
+ "uiDetails": "{\"showBuyTab\":true,\"showSellTab\":false,\"showBuildTab\":false}",
+ "uiElements": [
+  {
+   "loc": 6,
+   "sort": 0,
+   "status": 2,
+   "type": 5,
+   "uiElementId": 9101
+  },
+  {
+   "loc": 3,
+   "resourceId": 101,
+   "sort": 0,
+   "status": 2,
+   "type": 1,
+   "uiElementId": 9102
+  }
+ ]
+}
