@@ -12,6 +12,9 @@ export async function typeLevel(client: Client<typeof contract>): Promise<void> 
   await save.run('wood.by');
   // @ts-expect-error nor does an unknown resource
   save.inventory.count('platinum');
+  await save.travel('toOverlook.travel');
+  // @ts-expect-error only a navigation item can be travelled with
+  await save.travel('wood.buy');
 }
 
 it('createClient keeps the literal keys of a generated contract', () => {

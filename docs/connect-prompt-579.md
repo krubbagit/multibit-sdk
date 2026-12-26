@@ -23,11 +23,12 @@ The game: a woodcutter starts with 30 gold beside a tree, a shop and an old jour
 - `axe.upgrade` costs 40 gold and a sharpening stone.
 - `sawmill.build` costs 5 gold. `sawmill.produce` turns 2 wood that lie at the place into 1 lumber.
 - `oldJournal.open` gives a story item. This SDK version cannot play stories, so only show that it was found.
-- `toOverlook.travel` costs 1 gold and moves the player to the overlook.
+- The navigation item `toOverlook` leads to the overlook and costs 1 gold. Nothing leads back.
 
-Build one page with: the gold count, the bag, what lies at the place, the shop, a button for every action in
+Build one page with: the gold count, the name of the current place, a "go to" button for every entry of `save.navs()`
+that calls `save.travel` with it, the bag, what lies at the place, the shop, a button for every other action in
 `save.available()`, and a line that says what the last action changed or why it was refused. Reloading the page must
 continue the same save.
 
-Done means: from a fresh page I can buy the axe, harvest the tree, sell the wood and see the gold change each time, and
-a reload shows the same numbers. `npx tsc --noEmit` passes.
+Done means: from a fresh page I can buy the axe, harvest the tree, sell the wood and see the gold change each time, a
+reload shows the same numbers, and travelling to the overlook changes the place on the page. `npx tsc --noEmit` passes.

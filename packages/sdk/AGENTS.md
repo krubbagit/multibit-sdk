@@ -12,7 +12,9 @@ For AI coding agents. The README has the full example and the table of calls.
 - Draw from `save` after every call. It has no events.
 - While `save.processes` is not empty, draw every second. Collect a process with `due && !needsCollect` at once,
   and give the player a button when `due && needsCollect`.
+- To move the player, draw a button for each entry of `save.navs()` and call `save.travel(entry)`. Never make up a
+  destination. When the result has `place`, draw the whole screen again: the place and its items are new.
 - Disable buttons while a call is running.
 - Read `save.inventory.list('place')` as well as the bag: actions can leave things at the place.
-- Not available: map movement, pickup and drop, stories, sounds, e-mail accounts. Do not fake them; tell the user.
+- Not available: travel by map, pickup and drop, playing stories (`result.stories` has their names), sounds, e-mail accounts. Do not fake them; tell the user.
 - Develop on `http://localhost:5173`. Other addresses are blocked by the API until the server allows them.

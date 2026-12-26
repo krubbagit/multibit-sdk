@@ -13,6 +13,14 @@ import { mapGameConfig } from '../wire';
 export const game579Raw: unknown = game579;
 export const syntheticRaw: unknown = synthetic;
 
+/**
+ * `GET /LocationNodes/sceneSnapshot/{game}/{node}` for the one place a navigation item of 579 leads to, cut
+ * down to the fields the contract reads. Written by hand from the game's rows: a Draft game's scenes are not readable.
+ */
+export const game579Scenes: readonly unknown[] = [
+  { gameConfigId: 579, locationNodeId: 5342, nodeName: 'Overlook', nodeType: 2, resourceId: 29610, resourceName: 'Overlook', items: [] },
+];
+
 export function game579Config(): GameConfig {
   return mapGameConfig(game579Raw);
 }

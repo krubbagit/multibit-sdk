@@ -3,10 +3,10 @@
 
 import { writeFile } from 'node:fs/promises';
 import { DEFAULT_BASE_URL } from './base-url';
-import { generateContract } from './contract/generate';
+import { destinationNodes, generateContract } from './contract/generate';
 import { renderJson, renderTypeScript } from './contract/render';
 import { BackendError } from './errors';
-import { createRemoteHttp } from './http';
+import { createRemoteHttp, type RemoteHttp } from './http';
 import { createTokenStore, memoryStorage } from './storage';
 
 export const USAGE = `Usage: multibit contract <gameId> [options]
@@ -48,6 +48,21 @@ function parse(argv: readonly string[]): Options | string {
   return options;
 }
 
+const isRefusal = (e: unknown): boolean => e instanceof BackendError && (e.kind === 'rejected' || e.kind === 'not-found');
+
+/** The places navigation items lead to. One that is gone or half made is left out: the game still runs. */
+async function readScenes(http: RemoteHttp, gameId: number, nodes: readonly number[]): Promise<unknown[]> {
+  const scenes: unknown[] = [];
+  for (const node of nodes) {
+    try {
+      scenes.push(await http.sendRequired({ method: 'GET', path: `/LocationNodes/sceneSnapshot/${gameId}/${node}`, auth: 'optional' }));
+    } catch (e) {
+      if (!isRefusal(e)) throw e;
+    }
+  }
+  return scenes;
+}
+
 /** Runs the CLI and returns the exit code. */
 export async function runCli(argv: readonly string[], io: CliIo): Promise<number> {
   if (argv.includes('--help') || argv.includes('-h')) {
@@ -66,7 +81,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       tokens: createTokenStore(memoryStorage(), 'token'),
     });
     const raw = await http.sendRequired<unknown>({ method: 'GET', path: `/GameConfig/${options.gameId}`, auth: 'optional' });
-    const contract = generateContract(raw);
+    const contract = generateContract(raw, await readScenes(http, options.gameId, destinationNodes(raw)));
     const text = options.format === 'json' ? renderJson(contract) : renderTypeScript(contract);
     if (options.file) {
       await (io.write ?? ((file, body) => writeFile(file, body)))(options.file, text);
@@ -74,11 +89,14 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     } else {
       io.out(text);
     }
+    const unread = Object.keys(contract.places).filter(k => !contract.places[k].navs);
+    if (Object.keys(contract.navs).length && unread.length) {
+      io.err(`Which navigation items stand here is not known: ${unread.join(', ')}. A running game tells: save.navs().\n`);
+    }
     return 0;
   } catch (e) {
-    const refused = e instanceof BackendError && (e.kind === 'rejected' || e.kind === 'not-found');
     io.err(`${e instanceof Error ? e.message : String(e)}\n`);
-    if (refused) io.err(`Game ${options.gameId} must exist and be set to Direct Link or higher; a Draft game is not readable.\n`);
+    if (isRefusal(e)) io.err(`Game ${options.gameId} must exist and be set to Direct Link or higher; a Draft game is not readable.\n`);
     return 1;
   }
 }

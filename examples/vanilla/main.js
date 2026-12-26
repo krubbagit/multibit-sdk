@@ -10,7 +10,9 @@ let save;
 let busy = false;
 
 function say(result) {
+  const arrived = [result.place && `You are at ${result.place.name}.`, ...result.stories.map(s => `Story: ${s.name}.`)].filter(Boolean);
   if (result.reason) el('message').textContent = result.reason.message;
+  else if (arrived.length) el('message').textContent = arrived.join(' ');
   else if (result.status === 'active') el('message').textContent = 'Started.';
   else el('message').textContent = result.changes.map(c => `${c.delta > 0 ? '+' : ''}${c.delta} ${c.name}`).join(', ') || 'Done.';
 }
@@ -34,13 +36,23 @@ function button(text, onclick) {
   return b;
 }
 
+/** Where the player can go from here. One that cannot be used now says why. */
+function navButton(nav) {
+  const b = button(nav.toName ? `${nav.name} (to ${nav.toName})` : nav.name, () => act(() => save.travel(nav)));
+  if (nav.reason) Object.assign(b, { disabled: true, title: nav.reason.message });
+  return b;
+}
+
 function lines(id, texts) {
   el(id).replaceChildren(...texts.map(t => Object.assign(document.createElement('li'), { textContent: t })));
 }
 
 function draw() {
+  el('place').textContent = save.place?.name ?? '';
+  el('navs').replaceChildren(...save.navs().map(navButton));
+  const actions = save.available().filter(({ action }) => !(action in contract.navs)); // those are the buttons above
   el('actions').replaceChildren(
-    ...save.available().map(({ action }) => button(label(action), () => act(() => save.run(action)))),
+    ...actions.map(({ action }) => button(label(action), () => act(() => save.run(action)))),
   );
   lines('bag', save.inventory.list().map(i => `${i.name} x${i.quantity}`));
   lines('here', save.inventory.list('place').map(i => `${i.name} x${i.quantity}`));

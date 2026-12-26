@@ -108,6 +108,7 @@ function mapWorkflow(w: Wire, fallbackLevelId: number): WorkflowDef | undefined 
     autoAward: bool(w.autoAward),
     quickAction: bool(w.quickAction),
     destNodeId: optNum(w.destNodeId),
+    destNodeName: optStr(w.destNodeName),
     specs: wires(w.workflowSpecs).map(mapSpec),
   });
 }

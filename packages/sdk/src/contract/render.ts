@@ -9,6 +9,7 @@ export const contract = ${JSON.stringify(contract, null, 2)} as const;
 
 export type ResourceKey = keyof typeof contract.resources;
 export type ActionKey = keyof typeof contract.actions;
+export type NavKey = keyof typeof contract.navs;
 export type StatKey = keyof typeof contract.stats;
 `;
 }

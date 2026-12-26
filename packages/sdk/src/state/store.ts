@@ -13,6 +13,11 @@ export function collectChanges(p: Process): InventoryChange[] {
   return [...p.changes, ...p.modifiedProcesses.flatMap(collectChanges)];
 }
 
+/** The place these changes leave the player at, when they touch the player's row at all. */
+export function placeAfter(changes: readonly InventoryChange[], playerCharInvGuid: Guid): Guid | undefined {
+  return changes.find(c => c.inventoryGuid === playerCharInvGuid && c.parentInvGuid !== undefined)?.parentInvGuid;
+}
+
 export class SaveStore {
   readonly index: ConfigIndex;
   playerCharInvGuid: Guid = '';
@@ -70,8 +75,7 @@ export class SaveStore {
     if (p.status !== EntityStatus.Failed) {
       const changes = collectChanges(p);
       // Travel: the player's own row names the new place, whose rows must not be taken for "elsewhere".
-      const moved = changes.find(c => c.inventoryGuid === this.playerCharInvGuid && c.parentInvGuid !== undefined);
-      if (moved) this.locationInvGuid = moved.parentInvGuid;
+      this.locationInvGuid = placeAfter(changes, this.playerCharInvGuid) ?? this.locationInvGuid;
       this.model = applyChanges(this.model, changes, this.playerCharInvGuid, this.locationInvGuid).model;
     }
     this.storeProcess(p, nowMs);

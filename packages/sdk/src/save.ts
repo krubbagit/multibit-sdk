@@ -1,8 +1,8 @@
 // One open save, in the terms a front end uses: actions, items and processes by contract key.
 
-import type { ActionKey, GameContract, ResourceKey, StatKey } from './contract/types';
-import { EntityStatus, ProcessType, WorkflowType, classifyProcess } from './domain';
-import type { GameConfig, GameState, Guid, Inventory, Process, WorkflowDef } from './domain';
+import type { ActionKey, GameContract, NavKey, PlaceKey, ResourceKey, StatKey, StoryKey } from './contract/types';
+import { EntityStatus, ProcessType, ResourceType, WorkflowType, classifyProcess } from './domain';
+import type { GameConfig, GameState, Guid, Inventory, InventoryChange, Process, WorkflowDef } from './domain';
 import { BackendError } from './errors';
 import type { GameBackend } from './port';
 import { affordableExecutions } from './rules/affordability';
@@ -14,7 +14,7 @@ import { requirementLines } from './rules/requirement-message';
 import { missingRequirements } from './rules/requirements';
 import { scopeOf } from './rules/view';
 import { buildStartRequest } from './start-request';
-import { SaveStore, collectChanges } from './state/store';
+import { SaveStore, collectChanges, placeAfter } from './state/store';
 
 /** Where an item is: carried by the player, lying at the current place, or on sale. */
 export type Where = 'player' | 'place' | 'shop';
@@ -61,12 +61,27 @@ export interface Reason {
   readonly message: string;
 }
 
+export interface Place<C extends GameContract> {
+  /** Contract key, or undefined for a place newer than the contract. */
+  readonly key: PlaceKey<C> | undefined;
+  readonly name: string;
+}
+
+export interface Story<C extends GameContract> {
+  readonly key: StoryKey<C> | undefined;
+  readonly name: string;
+}
+
 export interface ActionResult<C extends GameContract> {
   /** `awarded`: finished, `changes` are in the inventory. `active`: running, see `save.processes`. `failed`: see `reason`. */
   readonly status: 'awarded' | 'active' | 'failed';
   readonly changes: readonly Change<C>[];
   /** How many times it ran. Can be lower than asked: never more than the target stack holds. */
   readonly quantity: number;
+  /** Set when this took the player somewhere else. */
+  readonly place?: Place<C>;
+  /** Stories the player got, such as one that starts on arrival. They are in `changes` too. */
+  readonly stories: readonly Story<C>[];
   readonly processId?: string;
   readonly reason?: Reason;
   /** A note from the game for the player, on success. */
@@ -92,6 +107,21 @@ export interface AvailableAction<C extends GameContract> {
   readonly action: ActionKey<C>;
   /** The most that `run` accepts as `quantity` right now. */
   readonly max: number;
+}
+
+/** A way out of the current place: a navigation item that stands here. */
+export interface Nav<C extends GameContract> {
+  readonly action: NavKey<C>;
+  /** Id of the item. */
+  readonly target: string;
+  /** What the item is called, such as "Path to the mine". */
+  readonly name: string;
+  /** Contract key of the place it leads to, when known. */
+  readonly to: PlaceKey<C> | undefined;
+  /** What that place is called, when known. */
+  readonly toName: string | undefined;
+  /** Why the player cannot use it now. Not set when it would work. */
+  readonly reason?: Reason;
 }
 
 export interface RunOptions {
@@ -163,9 +193,44 @@ export class Save<C extends GameContract> {
   }
 
   /** The place the player is at. */
-  get place(): { readonly key: ResourceKey<C> | undefined; readonly name: string } | undefined {
-    const row = this.store.locationInvGuid ? this.store.row(this.store.locationInvGuid) : undefined;
-    return row && { key: this.keyOfLevel.get(row.resourceLevelId), name: this.nameOf(row) };
+  get place(): Place<C> | undefined {
+    return this.placeOf(this.store.locationInvGuid);
+  }
+
+  /** The navigation items at the current place, also those the player cannot use yet. */
+  navs(): Nav<C>[] {
+    const { index, locationInvGuid } = this.store;
+    const found: Nav<C>[] = [];
+    for (const row of this.store.rows(i => !!locationInvGuid && i.parentInvGuid === locationInvGuid && !i.inShop)) {
+      for (const workflow of index.level(row.resourceLevelId)?.workflows ?? []) {
+        const action = this.keyOfWorkflow.get(workflow.workflowGuid);
+        if (!action || !own(this.contract.navs, action)) continue;
+        const { to, toName } = this.contract.navs[action];
+        const check = this.check(workflow, row.inventoryGuid);
+        found.push({
+          action: action as string as NavKey<C>,
+          target: row.inventoryGuid,
+          name: this.nameOf(row),
+          to: to as PlaceKey<C> | undefined,
+          toName,
+          ...('code' in check ? { reason: check } : {}),
+        });
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Travels with a navigation item: one from `navs()`, or its action key. The game decides where it leads.
+   * On arrival the result has `place`, and `save` shows the new place. A trip that takes time is `active`, and
+   * the player arrives when it is collected.
+   */
+  async travel(nav: NavKey<C> | Nav<C>): Promise<ActionResult<C>> {
+    const { action, target } = typeof nav === 'string' ? { action: nav, target: undefined } : nav;
+    if (!own(this.contract.navs, action)) {
+      throw new BackendError('precondition', `"${action}" is not a navigation item of this contract.`);
+    }
+    return this.run(action as string as ActionKey<C>, { target });
   }
 
   /** What is running. Computed from the server's clock at each read, so read it again to redraw a timer. */
@@ -242,7 +307,7 @@ export class Save<C extends GameContract> {
       const result = await this.backend.endTurn();
       this.store.applyEndTurn(result, this.backend.clock.now());
       await this.followPlayer(place);
-      return result.processes.map(p => this.result(p, p.quantity));
+      return this.results(result.processes, place);
     } catch (e) {
       throw await this.lost(e);
     }
@@ -257,7 +322,7 @@ export class Save<C extends GameContract> {
       const now = this.backend.clock.now();
       for (const p of processes) this.store.apply(p, now);
       await this.followPlayer(place);
-      return processes.map(p => this.result(p, p.quantity));
+      return this.results(processes, place);
     } catch (e) {
       throw await this.lost(e);
     }
@@ -374,7 +439,27 @@ export class Save<C extends GameContract> {
     const place = this.store.locationInvGuid;
     this.store.apply(p, this.backend.clock.now());
     await this.followPlayer(place);
-    return this.result(p, quantity);
+    return this.result(p, quantity, this.arrival(p, place));
+  }
+
+  private results(processes: readonly Process[], before: Guid | undefined): ActionResult<C>[] {
+    let at = before;
+    return processes.map(p => {
+      const arrived = this.arrival(p, at);
+      at = arrived ?? at;
+      return this.result(p, p.quantity, arrived);
+    });
+  }
+
+  /** The place an answer took the player to, when that is not where they were. */
+  private arrival(p: Process, before: Guid | undefined): Guid | undefined {
+    const after = placeAfter(collectChanges(p), this.store.playerCharInvGuid);
+    return after === before ? undefined : after;
+  }
+
+  private placeOf(guid: Guid | undefined): Place<C> | undefined {
+    const row = guid ? this.store.row(guid) : undefined;
+    return row && { key: this.keyOfLevel.get(row.resourceLevelId) as string as PlaceKey<C> | undefined, name: this.nameOf(row) };
   }
 
   /** After travel, reads the new place. The move itself has happened, so a failed read is retried later. */
@@ -441,26 +526,37 @@ export class Save<C extends GameContract> {
     };
   }
 
-  private result(p: Process, quantity: number): ActionResult<C> {
+  private result(p: Process, quantity: number, arrived?: Guid): ActionResult<C> {
     const outcome = classifyProcess(p);
     const base = { quantity, processId: p.processGuid };
     if (outcome.kind === 'failed') {
-      return { ...base, status: 'failed', changes: [], reason: { code: 'rejected', message: outcome.message } };
+      return { ...base, status: 'failed', changes: [], stories: [], reason: { code: 'rejected', message: outcome.message } };
     }
-    const changes = this.changes(p);
+    // The place counts its visits, which is nothing the player got.
+    const rows = collectChanges(p).filter(row => row.inventoryGuid !== arrived);
+    const changes = this.changes(rows);
+    const stories = this.stories(rows);
+    const place = this.placeOf(arrived);
     const message = p.warnMsg ?? p.infoMsg;
     if (p.status === EntityStatus.Cancelled) {
-      return { ...base, status: 'failed', changes, reason: { code: 'cancelled', message: message ?? 'The action was cancelled.' } };
+      return { ...base, status: 'failed', changes, stories, reason: { code: 'cancelled', message: message ?? 'The action was cancelled.' } };
     }
     // Reactivated and Paused both mean a round was paid; the first is already running again.
     const running = p.status === EntityStatus.Active || p.status === EntityStatus.Completed;
-    return { ...base, status: running ? 'active' : 'awarded', changes, ...(message ? { message } : {}) };
+    return { ...base, status: running ? 'active' : 'awarded', changes, stories, ...(place ? { place } : {}), ...(message ? { message } : {}) };
+  }
+
+  private stories(rows: readonly InventoryChange[]): Story<C>[] {
+    const got = rows.filter(
+      r => r.rscType === ResourceType.Lore && r.parentInvGuid === this.store.playerCharInvGuid && (r.qtyChg ?? 0) > 0,
+    );
+    return got.map(r => ({ key: this.keyOfLevel.get(r.resourceLevelId) as string as StoryKey<C> | undefined, name: this.nameOf(r) }));
   }
 
   /** One entry per resource: an answer can touch several stacks of the same thing. */
-  private changes(p: Process): Change<C>[] {
+  private changes(rows: readonly InventoryChange[]): Change<C>[] {
     const merged = new Map<number, { key: ResourceKey<C> | undefined; name: string; delta: number; leveledUpTo?: number }>();
-    for (const row of collectChanges(p)) {
+    for (const row of rows) {
       if (!row.qtyChg && !row.leveledUpTo) continue;
       const id = row.rscId || row.resourceLevelId;
       const entry = merged.get(id) ?? { key: this.keyOfLevel.get(row.resourceLevelId), name: this.nameOf(row), delta: 0 };
@@ -519,5 +615,5 @@ export class Save<C extends GameContract> {
 const amount = (i: Inventory): number => (i.quantity < 0 ? Infinity : i.quantity);
 
 function failed<C extends GameContract>(reason: Reason): ActionResult<C> {
-  return { status: 'failed', changes: [], quantity: 0, reason };
+  return { status: 'failed', changes: [], stories: [], quantity: 0, reason };
 }

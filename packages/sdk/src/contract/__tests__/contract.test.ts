@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { game579Raw, syntheticRaw } from '../../testing/config-fixtures';
-import { generateContract } from '../generate';
+import { game579Raw, game579Scenes, syntheticRaw } from '../../testing/config-fixtures';
+import { destinationNodes, generateContract } from '../generate';
 import { camelKey, uniqueKeys } from '../keys';
 import { renderJson, renderTypeScript } from '../render';
 
@@ -24,7 +24,7 @@ describe('keys', () => {
 
 describe('generateContract', () => {
   it('matches the committed contract of game 579', async () => {
-    await expect(renderTypeScript(generateContract(game579Raw))).toMatchFileSnapshot('./game-579.contract.ts');
+    await expect(renderTypeScript(generateContract(game579Raw, game579Scenes))).toMatchFileSnapshot('./game-579.contract.ts');
   });
 
   it('does not depend on the order of rows in the response', () => {
@@ -61,5 +61,73 @@ describe('generateContract', () => {
     raw.resources[0].notes = 'SECRET-NOTE';
     raw.resources[0].imgPrompt = 'SECRET-PROMPT';
     expect(renderJson(generateContract(raw))).not.toContain('SECRET');
+  });
+});
+
+describe('navigation items', () => {
+  const NAV = 29611;
+  type Workflow = { workflowGuid: string; name: string; status: number; destNodeId?: number; destNodeName?: string };
+  const travelOf = (raw: unknown): Workflow =>
+    (raw as { resources: { resourceId: number; resourceLevels: { workflows: Workflow[] }[] }[] }).resources.find(
+      r => r.resourceId === NAV,
+    )!.resourceLevels[0].workflows[0];
+  const scene = (partial: Record<string, unknown>) => ({ ...(game579Scenes[0] as object), ...partial });
+
+  it('says where each one goes, by place key and by name', () => {
+    expect(generateContract(game579Raw, game579Scenes).navs).toEqual({
+      'toOverlook.travel': { resource: 'toOverlook', name: 'To Overlook', to: 'overlook', toName: 'Overlook' },
+    });
+  });
+
+  it('without the scene the name is still known, the place is not guessed', () => {
+    const { navs, places } = generateContract(game579Raw);
+    expect(navs['toOverlook.travel']).toEqual({ resource: 'toOverlook', name: 'To Overlook', toName: 'Overlook' });
+    expect(places.overlook).toEqual({ resourceId: 29610 });
+  });
+
+  it('a place that picks its location at random has a name and no key', () => {
+    const { navs, places } = generateContract(game579Raw, [scene({ nodeType: 1, nodeName: 'Somewhere' })]);
+    expect(navs['toOverlook.travel']).toEqual({ resource: 'toOverlook', name: 'To Overlook', toName: 'Somewhere' });
+    expect(places.overlook).not.toHaveProperty('navs');
+  });
+
+  it('lists the navigation items of every place whose scene was read, and only of those', () => {
+    const items = [{ resourceId: 1, rscType: 23 }, { resourceId: NAV, rscType: 24 }, { resourceId: NAV, rscType: 24 }];
+    const { places } = generateContract(game579Raw, [scene({ items })]);
+    expect(places.overlook.navs).toEqual(['toOverlook.travel']);
+    expect(places.startLocation).not.toHaveProperty('navs'); // unknown, which is not the same as none
+    expect(generateContract(game579Raw, game579Scenes).places.overlook.navs).toEqual([]);
+  });
+
+  it('two nodes of one location add up', () => {
+    const second = scene({ locationNodeId: 5343, items: [{ resourceId: NAV, rscType: 24 }] });
+    expect(generateContract(game579Raw, [game579Scenes[0], second]).places.overlook.navs).toEqual(['toOverlook.travel']);
+  });
+
+  it('one component can lead to several places', () => {
+    const raw = structuredClone(game579Raw);
+    const level = (raw as { resources: { resourceId: number; resourceLevels: { workflows: Workflow[] }[] }[] }).resources
+      .find(r => r.resourceId === NAV)!.resourceLevels[0];
+    level.workflows.push({ ...travelOf(raw), workflowGuid: 'back', name: 'Go Back', destNodeId: 5341, destNodeName: 'Start' });
+    expect(generateContract(raw, game579Scenes).navs).toMatchObject({
+      'toOverlook.goBack': { toName: 'Start' },
+      'toOverlook.travel': { to: 'overlook' },
+    });
+    expect(destinationNodes(raw)).toEqual([5341, 5342]);
+  });
+
+  it('leaves out one with no destination yet: the server refuses it', () => {
+    const raw = structuredClone(game579Raw);
+    delete travelOf(raw).destNodeId;
+    const { actions, navs } = generateContract(raw);
+    expect(actions).not.toHaveProperty(['toOverlook.travel']);
+    expect(navs).toEqual({});
+    expect(destinationNodes(raw)).toEqual([]);
+  });
+
+  it('does not read scenes for a draft travel', () => {
+    const raw = structuredClone(game579Raw);
+    travelOf(raw).status = 1;
+    expect(destinationNodes(raw)).toEqual([]);
   });
 });

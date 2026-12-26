@@ -1,5 +1,6 @@
-// Builds a game's contract from the public config read (`GET /GameConfig/{id}`). Pure apart from the
-// hash, and deterministic: the order of rows in the response does not change any key.
+// Builds a game's contract from the public config read (`GET /GameConfig/{id}`) and the public scenes of
+// the places its navigation items lead to. Pure apart from the hash, and deterministic: the order of rows
+// in the responses does not change any key.
 
 import { createHash } from 'node:crypto';
 import { EntityStatus, ResourceType, SpecType, SysTriggerType, WorkflowType } from '../domain';
@@ -7,9 +8,18 @@ import type { ResourceLevelDef, WorkflowDef, WorkflowSpecDef } from '../domain';
 import { buildConfigIndex } from '../rules/config-index';
 import { specParentInvGuid } from '../rules/requirements';
 import { mapGameConfig } from '../wire';
-import { isWire, list, type Wire } from '../wire-util';
+import { isWire, list, optStr, type Wire } from '../wire-util';
 import { camelKey, uniqueKeys } from './keys';
-import type { ContractAction, ContractInput, ContractOutput, ContractRequirement, ContractResource, GameContract } from './types';
+import type {
+  ContractAction,
+  ContractInput,
+  ContractNav,
+  ContractOutput,
+  ContractPlace,
+  ContractRequirement,
+  ContractResource,
+  GameContract,
+} from './types';
 
 /** Types the engine starts itself; a player never does. */
 const ENGINE_TYPES: readonly WorkflowType[] = [
@@ -19,6 +29,9 @@ const ENGINE_TYPES: readonly WorkflowType[] = [
   WorkflowType.EnemyDefeated,
   WorkflowType.PlayerDefeated,
 ];
+
+/** `nodeType` of a place on the map that always is the same location; the others pick one at random. */
+const FIXED_LOCATION = 2;
 
 const nameIn = (names: Readonly<Record<string, number>>, value: number): string =>
   Object.keys(names).find(k => names[k] === value) ?? String(value);
@@ -40,8 +53,26 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
-/** @param raw the `data` of the config response */
-export function generateContract(raw: unknown): GameContract {
+const isNavTravel = (rscType: ResourceType, wf: WorkflowDef): boolean =>
+  rscType === ResourceType.Navigation && wf.workflowType === WorkflowType.Travel;
+
+/** Ids of the places the game's navigation items lead to: the scenes `generateContract` can use. */
+export function destinationNodes(raw: unknown): number[] {
+  const nodes = new Set<number>();
+  for (const resource of mapGameConfig(raw).resources) {
+    for (const wf of resource.levels.flatMap(l => l.workflows)) {
+      if (wf.destNodeId && wf.status === EntityStatus.Active && isNavTravel(resource.rscType, wf)) nodes.add(wf.destNodeId);
+    }
+  }
+  return [...nodes].sort((a, b) => a - b);
+}
+
+/**
+ * @param raw the `data` of the config response
+ * @param scenes the `data` of `GET /LocationNodes/sceneSnapshot/{game}/{node}` for `destinationNodes(raw)`, as
+ *   far as they could be read. The config names a destination by node id only; the scene says which place that is.
+ */
+export function generateContract(raw: unknown, scenes: readonly unknown[] = []): GameContract {
   const config = mapGameConfig(raw);
   const activeResources = new Set<number>();
   const activeLevels = new Set<number>();
@@ -52,7 +83,8 @@ export function generateContract(raw: unknown): GameContract {
 
   const resources: Record<string, ContractResource> = {};
   const actions: Record<string, ContractAction> = {};
-  const places: Record<string, { resourceId: number }> = {};
+  const navs: Record<string, ContractNav> = {};
+  const places: Record<string, ContractPlace> = {};
   const stories: Record<string, { resourceId: number }> = {};
   const stats: Record<string, { tagId: number; max: number }> = {};
 
@@ -139,23 +171,45 @@ export function generateContract(raw: unknown): GameContract {
   }
 
   /** The server refuses a player's start of an automatic action it runs by itself. */
-  const isPlayerAction = (wf: WorkflowDef): boolean =>
+  const isPlayerAction = (wf: WorkflowDef, rscType: ResourceType): boolean =>
     wf.status === EntityStatus.Active &&
     wf.sysTrigger === SysTriggerType.None &&
     !ENGINE_TYPES.includes(wf.workflowType) &&
+    !(isNavTravel(rscType, wf) && !wf.destNodeId) && // nowhere to go yet: the server refuses it
     !(wf.autoExec && wf.autoAward && wf.workflowType === WorkflowType.Produce && (config.isTurnBased || wf.durationSecs > 0));
+
+  const byNode = new Map(scenes.filter(isWire).map(s => [s.locationNodeId as number, s]));
+  const placeKeyOf = (scene: Wire): string | undefined =>
+    scene.nodeType === FIXED_LOCATION ? Object.keys(places).find(k => places[k].resourceId === scene.resourceId) : undefined;
+
+  function describeNav(wf: WorkflowDef, resource: string, name: string): ContractNav {
+    const scene = byNode.get(wf.destNodeId as number);
+    const to = scene && placeKeyOf(scene);
+    const toName = optStr(scene?.nodeName) ?? wf.destNodeName;
+    return { resource, name, ...(to ? { to } : {}), ...(toName ? { toName } : {}) };
+  }
 
   const nextAction = uniqueKeys();
   for (const [key, levels] of levelsOf) {
     for (const level of levels) {
       const workflows = level.workflows
-        .filter(isPlayerAction)
+        .filter(wf => isPlayerAction(wf, level.rscType))
         .sort((a, b) => compareText(a.name, b.name) || compareText(a.workflowGuid, b.workflowGuid));
       for (const wf of workflows) {
         const verb = camelKey(wf.name) || camelKey(nameIn(WorkflowType, wf.workflowType));
-        actions[nextAction(`${key}.${verb}`)] = describe(wf, key, level.level);
+        const action = nextAction(`${key}.${verb}`);
+        actions[action] = describe(wf, key, level.level);
+        if (isNavTravel(level.rscType, wf)) navs[action] = describeNav(wf, key, level.name ?? resources[key].levels[0].name);
       }
     }
+  }
+
+  for (const scene of byNode.values()) {
+    const key = placeKeyOf(scene);
+    if (!key) continue;
+    const here = new Set(list(scene.items).filter(isWire).map(i => i.resourceId));
+    const found = Object.keys(navs).filter(k => here.has(resources[navs[k].resource].id) || places[key].navs?.includes(k));
+    places[key] = { ...places[key], navs: found };
   }
 
   const player = config.resources.flatMap(r => r.levels).find(l => l.resourceLevelId === config.playerRscLvlId);
@@ -172,6 +226,7 @@ export function generateContract(raw: unknown): GameContract {
     resources,
     stats,
     actions,
+    navs,
     places,
     stories,
   };

@@ -57,6 +57,7 @@ let busy = false;
 function explain(result: ActionResult<typeof contract>): string {
   if (result.reason) return result.reason.message;
   if (result.status === 'active') return 'Started.';
+  if (result.place) return `You are at ${result.place.name}.`;
   return result.changes.map(c => `${c.delta > 0 ? '+' : ''}${c.delta} ${c.name}`).join(', ');
 }
 
@@ -80,7 +81,10 @@ function button(text: string, onclick: () => void) {
 function draw() {
   screen.replaceChildren(
     ...save.inventory.list().map(i => Object.assign(document.createElement('div'), { textContent: `${i.name}: ${i.quantity}` })),
-    ...save.available().map(({ action }: { action: ActionKey }) => {
+    ...save.navs().map(nav =>
+      Object.assign(button(`Go: ${nav.name}`, () => void act(() => save.travel(nav))), { disabled: !!nav.reason }),
+    ),
+    ...save.available().filter(({ action }) => !(action in contract.navs)).map(({ action }: { action: ActionKey }) => {
       const { name, on } = contract.actions[action];
       return button(`${name} ${on}`, () => void act(() => save.run(action)));
     }),
@@ -108,6 +112,8 @@ setInterval(() => {
 | `players.guest()` | Signs this browser's player in; makes one the first time. |
 | `saves.latestOrNew()` | Opens the most recent save, or starts one. Also `saves.new()`, `saves.load(id)`, `saves.reset(id)`. |
 | `save.run(action, { quantity, target })` | Runs an action. Returns `awarded`, `active` (it takes time) or `failed` with a `reason`. |
+| `save.navs()` | The ways out of the current place, each with a `name`, where it leads (`to`, `toName`) and a `reason` when the player cannot use it now. |
+| `save.travel(nav)` | Travels with one of them. On arrival the result has `place` and `save` shows the new place. |
 | `save.collect(processId)` | Finishes an action whose time is up. |
 | `save.endTurn()` | Ends the turn in a turn-based game. |
 | `save.available()` | The actions that would start now, and how many at most. |
@@ -124,6 +130,19 @@ Good to know:
 - One save is open at a time. Opening another closes the one before.
 - What an action makes can land at the place instead of in the bag. Show `inventory.list('place')` too.
 - An input marked `at: 'place'` in the contract must lie at the place; what the player carries does not count.
+
+## Travel
+
+A game connects its places with navigation items: a signpost, a door, a path. Draw a button for each entry of
+`save.navs()` and pass the entry to `save.travel`. The game knows where each one leads, so never send or guess a
+destination.
+
+- The result of a trip has `place` when the player arrived, `changes` for what the trip cost and gave, and `stories`
+  for the stories that came with it. This version cannot play a story; show its name.
+- A trip that takes time is a normal timed action: `active` first, then `save.collect`, and the player arrives then.
+- In the contract, `navs` lists every navigation item with its destination, and `places.<key>.navs` the ones a place
+  shows at the start of a game. A place without `navs` could not be read, usually the first place of the game. An item
+  with no position on the scene is left out too. Use `save.navs()` for what is really there.
 
 ## Errors
 
@@ -142,7 +161,7 @@ A refusal (not enough gold, on cooldown, server says no) is a normal result: `st
 
 ## Not in this version
 
-Moving on the map, picking up and dropping items, stories and dialogs, sounds, accounts with an email, and
-live events. Travel through a navigation item (an action such as `toOverlook.travel`) works.
+Travel by clicking a map, picking up and dropping items, playing stories and dialogs, sounds, accounts with an
+email, and live events.
 
 `@multibit/sdk/rules` exports the pure rule functions behind `run` and `available`, for tools and tests.

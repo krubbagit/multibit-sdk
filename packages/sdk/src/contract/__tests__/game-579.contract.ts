@@ -6,7 +6,7 @@ export const contract = {
   "gameId": 579,
   "name": "Designer FTUE",
   "mode": "realTime",
-  "contractHash": "sha256:9733596c2250d11d645887428cc401768bb3f64678b197ba3f530ab4445914a7",
+  "contractHash": "sha256:48de0ded4bbe68b951b1317659131967cc3618d6ae604e934b4189738014b081",
   "resources": {
     "startLocation": {
       "id": 29604,
@@ -326,12 +326,21 @@ export const contract = {
       "cooldown": 0
     }
   },
+  "navs": {
+    "toOverlook.travel": {
+      "resource": "toOverlook",
+      "name": "To Overlook",
+      "to": "overlook",
+      "toName": "Overlook"
+    }
+  },
   "places": {
     "startLocation": {
       "resourceId": 29604
     },
     "overlook": {
-      "resourceId": 29610
+      "resourceId": 29610,
+      "navs": []
     }
   },
   "stories": {
@@ -343,4 +352,5 @@ export const contract = {
 
 export type ResourceKey = keyof typeof contract.resources;
 export type ActionKey = keyof typeof contract.actions;
+export type NavKey = keyof typeof contract.navs;
 export type StatKey = keyof typeof contract.stats;

@@ -6,11 +6,11 @@ import { EntityStatus, NULL_GUID, ProcessType, ResourceType, WorkflowType } from
 import type { GameConfig, GameState, Inventory, InventoryChange, Process, WorkflowDef } from '../domain';
 import { BackendError } from '../errors';
 import { L579, LOC, PLAYER, inv, proc, start579 } from '../rules/__tests__/helpers';
-import { findWorkflow, game579Raw } from '../testing/config-fixtures';
+import { findWorkflow, game579Raw, game579Scenes } from '../testing/config-fixtures';
 import { FakeBackend, sampleState } from '../testing/fake-backend';
 
 const T0 = 1_800_000_000_000;
-const contract: GameContract = generateContract(game579Raw);
+const contract: GameContract = generateContract(game579Raw, game579Scenes);
 
 interface Options {
   config?: (config: GameConfig) => void;
@@ -288,6 +288,148 @@ describe('timed actions', () => {
     };
     expect(await save.collect('timed-1')).toMatchObject({ status: 'failed', reason: { code: 'rejected' } });
     expect((await rejection(save.collect('timed-1'))).kind).toBe('precondition');
+  });
+});
+
+describe('travel', () => {
+  const OVERLOOK = 'overlook-guid';
+  const overlook = inv({ inventoryGuid: OVERLOOK, resourceLevelId: 30748, rscType: ResourceType.Location, quantity: 1 });
+  const dream = inv({ resourceLevelId: L579.dream, rscType: ResourceType.Lore, parentInvGuid: PLAYER });
+  const stone = inv({ resourceLevelId: L579.stone, parentInvGuid: OVERLOOK });
+
+  /** What the server sends back: the visited place, the player's row under it, the fare and what arriving gave. */
+  const arrival = (w: ReturnType<typeof world>): InventoryChange[] => [
+    change(w.row(L579.gold), { quantity: 29, qtyChg: -1 }),
+    change(overlook, { qtyChg: 1 }),
+    change(w.row(L579.frono), { parentInvGuid: OVERLOOK }),
+    change(dream, { qtyChg: 1 }),
+  ];
+
+  async function atStart(options: Options = {}) {
+    const w = world(options);
+    const save = await w.saves.new();
+    w.backend.handlers.inventoryForLocation = async guid => (guid === OVERLOOK ? [stone] : []);
+    return { ...w, save, nav: w.row(L579.toOverlook) };
+  }
+
+  it('navs() lists the navigation items here and where they go', async () => {
+    const { save, nav } = await atStart();
+    expect(save.navs()).toEqual([
+      { action: 'toOverlook.travel', target: nav.inventoryGuid, name: 'To Overlook', to: 'overlook', toName: 'Overlook' },
+    ]);
+    expect(save.available().map(a => a.action)).toContain('toOverlook.travel');
+  });
+
+  it('one the player cannot use yet stays listed, with the reason', async () => {
+    const { save } = await atStart({ gold: 0 });
+    expect(save.navs()).toMatchObject([{ action: 'toOverlook.travel', reason: { code: 'missing_requirement' } }]);
+    expect(save.available().map(a => a.action)).not.toContain('toOverlook.travel');
+  });
+
+  it('does not list what is in the bag, for sale, unfinished or not in the contract', async () => {
+    const other = (partial: Partial<Inventory>) =>
+      inv({ resourceLevelId: L579.toOverlook, rscType: ResourceType.Navigation, parentInvGuid: LOC, ...partial });
+    const { save } = await atStart({
+      extra: [other({ parentInvGuid: PLAYER }), other({ inShop: true }), other({ status: EntityStatus.Draft })],
+    });
+    expect(save.navs()).toHaveLength(1);
+    const renamed = await atStart({
+      config: c => Object.assign(findWorkflow(c, L579.toOverlook, WorkflowType.Travel), { workflowGuid: 'newer' }),
+    });
+    expect(renamed.save.navs()).toEqual([]);
+  });
+
+  it('sends the navigation item and no destination, then stands in the new place', async () => {
+    const { backend, save, nav, ...w } = await atStart();
+    backend.handlers.startProcess = async req => proc({ processGuid: req.processGuid, changes: arrival({ backend, ...w }) });
+    const result = await save.travel(save.navs()[0]);
+
+    const [request] = argsOf(backend, 'startProcess') as [Record<string, unknown>];
+    expect(request).toMatchObject({
+      workflowGuid: contract.actions['toOverlook.travel'].workflowGuid,
+      workflowType: WorkflowType.Travel,
+      targetInvGuid: nav.inventoryGuid,
+      locationInvGuid: LOC,
+      quantity: 1,
+    });
+    expect(request).not.toHaveProperty('targetNodeId');
+
+    expect(result.status).toBe('awarded');
+    expect(result.place).toEqual({ key: 'overlook', name: 'Overlook' });
+    expect(result.stories).toEqual([{ key: 'theWoodcuttersDream', name: "The Woodcutter's Dream" }]);
+    // The visit count of the place is not something the player got.
+    expect(result.changes.map(c => [c.key, c.delta])).toEqual([['gold', -1], ['theWoodcuttersDream', 1]]);
+
+    expect(argsOf(backend, 'inventoryForLocation')).toEqual([OVERLOOK]);
+    expect(save.place).toEqual({ key: 'overlook', name: 'Overlook' });
+    expect(save.inventory.list('place').map(i => i.key)).toEqual(['sharpeningStone']);
+    expect(save.navs()).toEqual([]);
+    expect(save.available().map(a => a.action)).not.toContain('toOverlook.travel');
+  });
+
+  it('takes an action key too, and refuses what is not a navigation item', async () => {
+    const { backend, save } = await atStart();
+    expect((await save.travel('toOverlook.travel')).status).toBe('awarded');
+    expect((await rejection(save.travel('wood.buy'))).kind).toBe('precondition');
+    expect((await rejection(save.travel('toString'))).kind).toBe('precondition');
+    expect(backend.calls.filter(m => m === 'startProcess')).toHaveLength(1);
+  });
+
+  it('a refusal leaves the player where they were', async () => {
+    const { backend, save } = await atStart();
+    backend.handlers.startProcess = async () => {
+      throw new BackendError('rejected', 'Travel to this location is not allowed from your current position', { status: 400 });
+    };
+    const result = await save.travel('toOverlook.travel');
+    expect(result).toMatchObject({ status: 'failed', stories: [], reason: { code: 'rejected' } });
+    expect(result).not.toHaveProperty('place');
+    expect(save.place?.key).toBe('startLocation');
+    expect(argsOf(backend, 'inventoryForLocation')).toEqual([LOC]);
+  });
+
+  it('travel that takes time moves the player when it is collected', async () => {
+    const { backend, save, ...w } = await atStart({
+      config: c => Object.assign(findWorkflow(c, L579.toOverlook, WorkflowType.Travel), { durationSecs: 10 }),
+    });
+    backend.handlers.startProcess = async req =>
+      proc({
+        processGuid: 'trip',
+        status: EntityStatus.Active,
+        workflowGuid: req.workflowGuid,
+        targetInvGuid: req.targetInvGuid,
+        createdOnMs: T0,
+      });
+    const started = await save.travel('toOverlook.travel');
+    expect(started).toMatchObject({ status: 'active', processId: 'trip' });
+    expect(started).not.toHaveProperty('place');
+    expect(save.place?.key).toBe('startLocation');
+    expect(save.navs()).toMatchObject([{ reason: { code: 'in_progress' } }]);
+    expect(save.processes).toMatchObject([{ action: 'toOverlook.travel', remaining: 10, due: false }]);
+
+    backend.clockMs = T0 + 10_000;
+    backend.handlers.advanceProcess = async id => proc({ processGuid: id, changes: arrival({ backend, save, ...w } as never) });
+    const arrived = await save.collect('trip');
+    expect(arrived).toMatchObject({ status: 'awarded', place: { key: 'overlook' }, stories: [{ key: 'theWoodcuttersDream' }] });
+    expect(save.place?.key).toBe('overlook');
+    expect(save.inventory.list('place').map(i => i.key)).toEqual(['sharpeningStone']);
+  });
+
+  it('travel that takes turns moves the player when the turn ends', async () => {
+    const { backend, save, ...w } = await atStart({
+      config: c => {
+        c.isTurnBased = true;
+        Object.assign(findWorkflow(c, L579.toOverlook, WorkflowType.Travel), { durationTurns: 1 });
+      },
+    });
+    backend.handlers.endTurn = async () => ({
+      currentTurn: 1,
+      processes: [proc({ processGuid: 'other' }), proc({ processGuid: 'trip', changes: arrival({ backend, save, ...w } as never) })],
+    });
+    const [other, trip] = await save.endTurn();
+    expect(other).not.toHaveProperty('place');
+    expect(trip).toMatchObject({ status: 'awarded', place: { key: 'overlook' }, stories: [{ key: 'theWoodcuttersDream' }] });
+    expect(argsOf(backend, 'inventoryForLocation')).toEqual([OVERLOOK]);
+    expect(save.place?.key).toBe('overlook');
   });
 });
 

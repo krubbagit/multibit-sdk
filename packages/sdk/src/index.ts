@@ -8,11 +8,14 @@ export type {
   AvailableAction,
   Change,
   Item,
+  Nav,
+  Place,
   Reason,
   RunningProcess,
   RunOptions,
   Save,
   SaveInventory,
+  Story,
   Where,
 } from './save';
 export type { StorageAdapter } from './storage';

@@ -88,7 +88,9 @@ export interface WorkflowDef {
   autoExec: boolean;
   autoAward: boolean;
   quickAction: boolean;
+  /** Where a navigation item's Travel goes. The server applies it; a request never carries it. */
   destNodeId?: number;
+  destNodeName?: string;
   /** Wire `workflowSpecs`. */
   specs: WorkflowSpecDef[];
 }

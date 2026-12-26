@@ -61,6 +61,28 @@ export interface ContractAction {
   readonly needsCollect?: true;
 }
 
+/**
+ * Travel with a navigation item: a signpost, a door, "To the docks". The server knows the destination, so a
+ * front end only names the action. Which ones the player can use is in `save.navs()`.
+ */
+export interface ContractNav {
+  /** Key of the navigation item. */
+  readonly resource: string;
+  readonly name: string;
+  /** Key of the place it leads to. Left out when it could not be read, or when the game picks the place. */
+  readonly to?: string;
+  readonly toName?: string;
+}
+
+export interface ContractPlace {
+  readonly resourceId: number;
+  /**
+   * Keys in `navs` of the navigation items that stand here when a game starts. Left out when unknown: only a
+   * place that some navigation item leads to can be read, which often excludes the first one.
+   */
+  readonly navs?: readonly string[];
+}
+
 export interface GameContract {
   readonly contractVersion: 1;
   readonly gameId: number;
@@ -71,10 +93,15 @@ export interface GameContract {
   /** Numbers on the player's character, such as health. */
   readonly stats: { readonly [key: string]: { readonly tagId: number; readonly max: number } };
   readonly actions: { readonly [key: string]: ContractAction };
-  readonly places: { readonly [key: string]: { readonly resourceId: number } };
+  /** By action key. Each is also in `actions`, with its cost and duration. */
+  readonly navs: { readonly [key: string]: ContractNav };
+  readonly places: { readonly [key: string]: ContractPlace };
   readonly stories: { readonly [key: string]: { readonly resourceId: number } };
 }
 
 export type ResourceKey<C extends GameContract> = keyof C['resources'] & string;
 export type ActionKey<C extends GameContract> = keyof C['actions'] & string;
+export type NavKey<C extends GameContract> = keyof C['navs'] & string;
+export type PlaceKey<C extends GameContract> = keyof C['places'] & string;
+export type StoryKey<C extends GameContract> = keyof C['stories'] & string;
 export type StatKey<C extends GameContract> = keyof C['stats'] & string;
