@@ -8,9 +8,13 @@ import type {
   GameState,
   Guid,
   Inventory,
+  LocationStory,
   NewGameOptions,
+  PlaceNode,
+  PlaceScene,
   Process,
   StartProcessRequest,
+  StoryDoc,
 } from '../domain';
 import type { AuthPort, BackendClock, GameBackend } from '../port';
 
@@ -63,6 +67,12 @@ export interface FakeBackendHandlers {
   advanceProcess(processGuid: Guid, req: AdvanceProcessRequest): Promise<Process>;
   endTurn(): Promise<EndTurnResult>;
   inventoryForLocation(locationInvGuid: Guid): Promise<Inventory[]>;
+  storiesForLocation(locationInvGuid: Guid): Promise<StoryDoc[]>;
+  locationStories(locationInvGuid: Guid): Promise<LocationStory[]>;
+  mapsOfGame(gameConfigId: number): Promise<number[]>;
+  mapOfNode(gameConfigId: number, nodeId: number): Promise<number>;
+  nodesOfMap(mapId: number): Promise<PlaceNode[]>;
+  scene(gameConfigId: number, nodeId: number): Promise<PlaceScene>;
 }
 
 export class FakeBackend implements GameBackend {
@@ -110,6 +120,16 @@ export class FakeBackend implements GameBackend {
       },
       endTurn: async () => ({ currentTurn: 0, processes: [] }),
       inventoryForLocation: async () => [],
+      storiesForLocation: async () => [],
+      locationStories: async () => [],
+      mapsOfGame: async () => [],
+      mapOfNode: async () => {
+        throw new Error('FakeBackend: no mapOfNode handler scripted');
+      },
+      nodesOfMap: async () => [],
+      scene: async () => {
+        throw new Error('FakeBackend: no scene handler scripted');
+      },
       ...handlers,
     };
   }
@@ -159,5 +179,29 @@ export class FakeBackend implements GameBackend {
   inventoryForLocation(locationInvGuid: Guid): Promise<Inventory[]> {
     this.record('inventoryForLocation', [locationInvGuid]);
     return this.handlers.inventoryForLocation(locationInvGuid);
+  }
+  storiesForLocation(locationInvGuid: Guid): Promise<StoryDoc[]> {
+    this.record('storiesForLocation', [locationInvGuid]);
+    return this.handlers.storiesForLocation(locationInvGuid);
+  }
+  locationStories(locationInvGuid: Guid): Promise<LocationStory[]> {
+    this.record('locationStories', [locationInvGuid]);
+    return this.handlers.locationStories(locationInvGuid);
+  }
+  mapsOfGame(gameConfigId: number): Promise<number[]> {
+    this.record('mapsOfGame', [gameConfigId]);
+    return this.handlers.mapsOfGame(gameConfigId);
+  }
+  mapOfNode(gameConfigId: number, nodeId: number): Promise<number> {
+    this.record('mapOfNode', [gameConfigId, nodeId]);
+    return this.handlers.mapOfNode(gameConfigId, nodeId);
+  }
+  nodesOfMap(mapId: number): Promise<PlaceNode[]> {
+    this.record('nodesOfMap', [mapId]);
+    return this.handlers.nodesOfMap(mapId);
+  }
+  scene(gameConfigId: number, nodeId: number): Promise<PlaceScene> {
+    this.record('scene', [gameConfigId, nodeId]);
+    return this.handlers.scene(gameConfigId, nodeId);
   }
 }

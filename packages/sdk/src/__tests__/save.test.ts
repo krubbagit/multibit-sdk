@@ -44,6 +44,8 @@ function world(options: Options = {}) {
 }
 
 const change = (row: Inventory, partial: Partial<InventoryChange>): InventoryChange => ({ ...row, qtyChg: 0, ...partial });
+/** A place the player has not been to yet in this session. */
+const PLACE_READS = ['inventoryForLocation', 'storiesForLocation', 'locationStories'];
 const inShop = (i: Inventory): boolean => i.inShop;
 /** The arguments of the last call of a method. */
 const argsOf = (b: FakeBackend, method: string): unknown[] => b.callArgs[b.calls.lastIndexOf(method)];
@@ -463,11 +465,11 @@ describe('opening saves', () => {
   it('loads the latest save and settles it, or starts one when there is none', async () => {
     const w = world();
     await w.saves.latestOrNew();
-    expect(w.backend.calls).toEqual(['latestGame', 'getGameConfig', 'newGame', 'inventoryForLocation']);
+    expect(w.backend.calls).toEqual(['latestGame', 'getGameConfig', 'newGame', ...PLACE_READS]);
     w.backend.calls.length = w.backend.callArgs.length = 0;
     w.backend.handlers.latestGame = async () => 42;
     await w.saves.latestOrNew();
-    expect(w.backend.calls).toEqual(['latestGame', 'loadGame', 'inventoryForLocation', 'catchUp']);
+    expect(w.backend.calls).toEqual(['latestGame', 'loadGame', ...PLACE_READS, 'catchUp']);
   });
 
   it('only the last opened save can act', async () => {

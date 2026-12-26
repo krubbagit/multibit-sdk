@@ -2,6 +2,7 @@ export { createClient } from './client';
 export type { Client, ClientOptions, Saves } from './client';
 export { BackendError } from './errors';
 export type { BackendErrorKind } from './errors';
+export type { PlaceLoading } from './places';
 export type { Players } from './players';
 export type {
   ActionResult,
@@ -10,6 +11,8 @@ export type {
   Item,
   Nav,
   Place,
+  PlacePreview,
+  PlaceStory,
   Reason,
   RunningProcess,
   RunOptions,

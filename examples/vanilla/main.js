@@ -2,7 +2,8 @@ import contract from './multibit.contract.json';
 
 const API = 'https://localhost:7182/api'; // the hosted API is the default when baseUrl is left out
 
-const client = MultiBit.createClient({ contract, baseUrl: API });
+// 'neighbors' also reads the places the player can go to next. The default, 'lazy', reads only the current one.
+const client = MultiBit.createClient({ contract, baseUrl: API, places: 'neighbors' });
 const el = id => document.getElementById(id);
 const label = key => (contract.actions[key] ? `${contract.actions[key].name}: ${contract.actions[key].on}` : key);
 
@@ -28,6 +29,7 @@ async function act(call) {
   }
   busy = false;
   draw();
+  drawAhead();
 }
 
 function button(text, onclick) {
@@ -39,6 +41,8 @@ function button(text, onclick) {
 /** Where the player can go from here. One that cannot be used now says why. */
 function navButton(nav) {
   const b = button(nav.toName ? `${nav.name} (to ${nav.toName})` : nav.name, () => act(() => save.travel(nav)));
+  const there = nav.to && save.peek(nav.to); // undefined until it has been read
+  if (there) b.title = `There: ${there.items.map(i => i.name).join(', ') || 'nothing'}`;
   if (nav.reason) Object.assign(b, { disabled: true, title: nav.reason.message });
   return b;
 }
@@ -50,6 +54,7 @@ function lines(id, texts) {
 function draw() {
   el('place').textContent = save.place?.name ?? '';
   el('navs').replaceChildren(...save.navs().map(navButton));
+  lines('stories', save.stories().map(s => s.name));
   const actions = save.available().filter(({ action }) => !(action in contract.navs)); // those are the buttons above
   el('actions').replaceChildren(
     ...actions.map(({ action }) => button(label(action), () => act(() => save.run(action)))),
@@ -70,6 +75,11 @@ function drawRunning() {
   );
 }
 
+/** Draws again once the next places are known, unless a call is running: that one draws when it is done. */
+function drawAhead() {
+  void save.whenPrefetched().then(() => busy || draw());
+}
+
 /** Redraws timers, and settles what the game does not ask the player to collect. */
 function tick() {
   if (busy) return;
@@ -83,6 +93,7 @@ try {
   save = await client.saves.latestOrNew();
   el('title').textContent = contract.name;
   draw();
+  drawAhead();
   setInterval(tick, 1000);
 } catch (e) {
   el('title').textContent = 'Could not start the game';

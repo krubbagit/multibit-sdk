@@ -8,6 +8,7 @@ import type { ResourceLevelDef, WorkflowDef, WorkflowSpecDef } from '../domain';
 import { buildConfigIndex } from '../rules/config-index';
 import { specParentInvGuid } from '../rules/requirements';
 import { mapGameConfig } from '../wire';
+import { FIXED_LOCATION } from '../wire-places';
 import { isWire, list, optStr, type Wire } from '../wire-util';
 import { camelKey, uniqueKeys } from './keys';
 import type {
@@ -29,9 +30,6 @@ const ENGINE_TYPES: readonly WorkflowType[] = [
   WorkflowType.EnemyDefeated,
   WorkflowType.PlayerDefeated,
 ];
-
-/** `nodeType` of a place on the map that always is the same location; the others pick one at random. */
-const FIXED_LOCATION = 2;
 
 const nameIn = (names: Readonly<Record<string, number>>, value: number): string =>
   Object.keys(names).find(k => names[k] === value) ?? String(value);
@@ -69,8 +67,9 @@ export function destinationNodes(raw: unknown): number[] {
 
 /**
  * @param raw the `data` of the config response
- * @param scenes the `data` of `GET /LocationNodes/sceneSnapshot/{game}/{node}` for `destinationNodes(raw)`, as
- *   far as they could be read. The config names a destination by node id only; the scene says which place that is.
+ * @param scenes the `data` of `GET /LocationNodes/sceneSnapshot/{game}/{node}` for every node, or at least for
+ *   `destinationNodes(raw)`, as far as they could be read. The config names a destination by node id only; the
+ *   scene says which place that is.
  */
 export function generateContract(raw: unknown, scenes: readonly unknown[] = []): GameContract {
   const config = mapGameConfig(raw);

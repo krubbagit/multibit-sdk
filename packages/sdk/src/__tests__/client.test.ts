@@ -2,58 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { createClient } from '../client';
 import { BackendError } from '../errors';
 import { generateContract } from '../contract/generate';
-import { LOC, PLAYER, L579 } from '../rules/__tests__/helpers';
+import { PLAYER, L579 } from '../rules/__tests__/helpers';
 import { memoryStorage, type StorageAdapter } from '../storage';
 import { game579Raw } from '../testing/config-fixtures';
-import { jsonResponse, makeJwt, type RecordedCall } from '../testing/fake-fetch';
+import { jsonResponse, makeJwt } from '../testing/fake-fetch';
+import { BASE, GUID, data, server, wireSave } from '../testing/fake-server';
 
-const BASE = 'https://localhost:7182/api';
-const GUID = '6f6b8f3e-0000-4000-8000-000000000001';
 const contract = generateContract(game579Raw);
-const data = (body: unknown): Response => jsonResponse(200, { data: body });
 const refused = (status: number): Response => jsonResponse(status, { message: 'no' });
-
-const wireSave = (gameStateId: number) => ({
-  gameStateId,
-  gameConfigId: 579,
-  name: 'Save',
-  currentTurn: 0,
-  playerCharInvGuid: PLAYER,
-  startLocInvGuid: LOC,
-  jwtToken: makeJwt({ save: gameStateId }, `save-${gameStateId}`),
-  inventory: [
-    { inventoryGuid: LOC, resourceLevelId: L579.startLocation, quantity: 1, rscType: 1 },
-    { inventoryGuid: PLAYER, resourceLevelId: L579.frono, quantity: 1, parentInvGuid: LOC },
-    { inventoryGuid: 'gold', resourceLevelId: L579.gold, quantity: 30, parentInvGuid: PLAYER },
-    { inventoryGuid: 'shop-wood', resourceLevelId: L579.wood, quantity: 20, inShop: true },
-  ],
-  processes: [],
-});
-
-/** A small server: answers by method and path, in the shapes the real one uses. */
-function server(overrides: Record<string, (call: RecordedCall) => Response> = {}) {
-  const calls: (RecordedCall & { route: string })[] = [];
-  const routes: Record<string, (call: RecordedCall) => Response> = {
-    'POST /Authentication/register': () => data({ jwtToken: makeJwt({}, 'registered'), newUser: { anonGuid: GUID } }),
-    'POST /Authentication/login': () => data(makeJwt({}, 'logged-in')),
-    'GET /GameConfig/579': () => data(game579Raw),
-    'GET /GameState/latestForGame/579': () => jsonResponse(200, {}),
-    'POST /GameState': () => data(wireSave(1)),
-    [`GET /Inventories/forLocation/${LOC}`]: () => data([]),
-    ...overrides,
-  };
-  const impl = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const headers: Record<string, string> = {};
-    new Headers(init?.headers).forEach((v, k) => (headers[k] = v));
-    const call = { url: String(input), method: init?.method ?? 'GET', headers, body: init?.body as string | undefined };
-    const route = `${call.method} ${call.url.replace(BASE, '')}`;
-    calls.push({ ...call, route });
-    const handler = routes[route];
-    if (!handler) throw new Error(`no route ${route}`);
-    return handler(call);
-  }) as typeof fetch;
-  return { impl, calls, routes: () => calls.map(c => c.route) };
-}
 
 const connect = (s: ReturnType<typeof server>, storage: StorageAdapter = memoryStorage()) =>
   createClient({ contract, baseUrl: `${BASE}/`, storage, fetch: s.impl });

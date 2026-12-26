@@ -5,7 +5,8 @@ For AI coding agents. The README has the full example and the table of calls.
 - The server owns the rules. Never compute prices, rewards, odds or timers yourself, and never change
   inventory in the UI before a call has answered.
 - Take every name from the contract file. Do not invent action or resource keys, and do not edit the file:
-  regenerate it with `npx --no-install multibit contract <gameId> --out <file>`.
+  regenerate it with `npx --no-install multibit contract <gameId> --out <file>`. If it warns about places it could not
+  read, tell the user; never ask for a token in chat, they can set `MULTIBIT_TOKEN` themselves.
 - Start with `await client.players.guest()` and then `await client.saves.latestOrNew()`.
 - `save.run` and `save.collect` return `status: 'failed'` with a `reason` for a refusal. Show
   `reason.message`. They throw a `BackendError` only when the call itself failed.
@@ -14,7 +15,10 @@ For AI coding agents. The README has the full example and the table of calls.
   and give the player a button when `due && needsCollect`.
 - To move the player, draw a button for each entry of `save.navs()` and call `save.travel(entry)`. Never make up a
   destination. When the result has `place`, draw the whole screen again: the place and its items are new.
+- Places load when the player arrives. Leave `places` in `createClient` at its default unless the user wants places read
+  ahead; then use `'neighbors'`, and `'all'` only for a small game. `save.peek(place)` can be undefined: handle that.
+- After an arrival, show `save.stories()` (names; there is no player for `doc`). Skip one with `once` that has been shown.
 - Disable buttons while a call is running.
 - Read `save.inventory.list('place')` as well as the bag: actions can leave things at the place.
-- Not available: travel by map, pickup and drop, playing stories (`result.stories` has their names), sounds, e-mail accounts. Do not fake them; tell the user.
+- Not available: travel by map, pickup and drop, playing stories (you get names and raw documents), sounds, e-mail accounts. Do not fake them; tell the user.
 - Develop on `http://localhost:5173`. Other addresses are blocked by the API until the server allows them.

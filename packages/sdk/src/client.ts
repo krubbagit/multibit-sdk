@@ -3,6 +3,7 @@ import type { GameContract } from './contract/types';
 import type { GameConfig, GameState, NewGameOptions } from './domain';
 import { BackendError } from './errors';
 import { createRemoteHttp } from './http';
+import type { PlaceLoading } from './places';
 import { createPlayers, type Players } from './players';
 import type { GameBackend } from './port';
 import { RemoteBackend } from './remote-backend';
@@ -17,6 +18,12 @@ export interface ClientOptions<C extends GameContract> {
   /** Where the guest is remembered. Default: `localStorage`, or memory where there is none. */
   storage?: StorageAdapter;
   fetch?: typeof fetch;
+  /**
+   * What is read besides the place the player is at: nothing (`lazy`, the default, as the built-in client does),
+   * the places its navigation items lead to (`neighbors`), or every place (`all`). Reading ahead runs in the
+   * background and fills `save.peek()`; no call waits for it.
+   */
+  places?: PlaceLoading;
 }
 
 export interface Saves<C extends GameContract> {
@@ -44,7 +51,7 @@ export function createClient<const C extends GameContract>(options: ClientOption
   const tokens = createTokenStore(storage, `${prefix}:token`);
   const players = createPlayers(createRemoteHttp({ baseUrl, fetchImpl: options.fetch, tokens }), storage, `${prefix}:guest`);
   const backend = new RemoteBackend({ baseUrl, fetchImpl: options.fetch, tokens });
-  return { contract: options.contract, players, saves: createSaves(options.contract, backend, players) };
+  return { contract: options.contract, players, saves: createSaves(options.contract, backend, players, options.places) };
 }
 
 /** @internal separate from `createClient` so tests can pass a fake backend */
@@ -52,6 +59,7 @@ export function createSaves<C extends GameContract>(
   contract: C,
   backend: GameBackend,
   players: Pick<Players, 'resume'>,
+  places: PlaceLoading = 'lazy',
 ): Saves<C> {
   const { gameId } = contract;
   let config: Promise<GameConfig> | undefined;
@@ -84,10 +92,11 @@ export function createSaves<C extends GameContract>(
     if (state.gameConfigId !== gameId) {
       throw new BackendError('precondition', `Save ${state.gameStateId} belongs to another game.`);
     }
-    const save = new Save(backend, contract, rules, state, s => s === current);
+    const save = new Save(backend, contract, rules, state, s => s === current, places);
     current = save;
     await save.loadPlace();
     if (!isNew) await save.catchUp();
+    save.prefetch();
     return save;
   }
 

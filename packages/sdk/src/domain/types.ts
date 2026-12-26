@@ -149,6 +149,37 @@ export interface UiDetails {
   showBuildTab: boolean;
 }
 
+/** A place on a map. */
+export interface PlaceNode {
+  nodeId: number;
+  /** False when the game picks the location at random. */
+  isFixed: boolean;
+  /** The place's own row in the open save. Absent while the player has never entered its map. */
+  inventory?: Inventory;
+}
+
+/** A place as drawn in the editor: what stands there when a game starts. Holds nothing of any save. */
+export interface PlaceScene {
+  resourceId: number;
+  name: string;
+  imgPath?: string;
+  items: { resourceId: number; name?: string; quantity: number; imgPath?: string }[];
+}
+
+export interface StoryDoc {
+  resourceId: number;
+  /** The document the story editor wrote, parsed and otherwise untouched. */
+  doc: unknown;
+}
+
+/** A story that plays when the player arrives at a place. */
+export interface LocationStory {
+  resourceId: number;
+  name: string;
+  once: boolean;
+  loops: boolean;
+}
+
 export interface GameState {
   gameStateId: number;
   gameConfigId: number;

@@ -8,9 +8,13 @@ import type {
   GameState,
   Guid,
   Inventory,
+  LocationStory,
   NewGameOptions,
+  PlaceNode,
+  PlaceScene,
   Process,
   StartProcessRequest,
+  StoryDoc,
 } from './domain';
 
 /** The one source of "now" for timers. UI timers use this, never `Date.now()`. */
@@ -46,6 +50,14 @@ export interface ProcessApi {
 
 export interface WorldApi {
   inventoryForLocation(locationInvGuid: Guid): Promise<Inventory[]>;
+  /** Documents of the stories that can start at a place. */
+  storiesForLocation(locationInvGuid: Guid): Promise<StoryDoc[]>;
+  /** Which stories play on arrival, in order. */
+  locationStories(locationInvGuid: Guid): Promise<LocationStory[]>;
+  mapsOfGame(gameConfigId: number): Promise<number[]>;
+  mapOfNode(gameConfigId: number, nodeId: number): Promise<number>;
+  nodesOfMap(mapId: number): Promise<PlaceNode[]>;
+  scene(gameConfigId: number, nodeId: number): Promise<PlaceScene>;
 }
 
 export interface GameBackend extends SessionApi, ProcessApi, WorldApi {

@@ -16,6 +16,12 @@ export const PORT_METHODS = [
   'advanceProcess',
   'endTurn',
   'inventoryForLocation',
+  'storiesForLocation',
+  'locationStories',
+  'mapsOfGame',
+  'mapOfNode',
+  'nodesOfMap',
+  'scene',
 ] as const satisfies readonly PortMethod[];
 
 // Compile-time proof that PORT_METHODS lists every method of the port (a missing one is a type error).

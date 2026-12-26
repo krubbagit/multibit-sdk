@@ -7,9 +7,13 @@ import type {
   GameState,
   Guid,
   Inventory,
+  LocationStory,
   NewGameOptions,
+  PlaceNode,
+  PlaceScene,
   Process,
   StartProcessRequest,
+  StoryDoc,
 } from './domain';
 import { BackendError } from './errors';
 import type { AuthPort, BackendClock, GameBackend } from './port';
@@ -29,6 +33,7 @@ import {
   toWireStart,
   wireProcessesIn,
 } from './wire';
+import { mapIdOf, mapScene, readLocationStories, readMapIds, readNodes, readStoryDocs } from './wire-places';
 
 export interface RemoteBackendOptions {
   baseUrl: string;
@@ -184,6 +189,36 @@ export class RemoteBackend implements GameBackend {
     if (raw === undefined) return [];
     if (!Array.isArray(raw)) throw new BackendError('invalid-response', 'The API returned an invalid inventory list.');
     return raw.map(mapInventory);
+  }
+
+  async storiesForLocation(locationInvGuid: Guid): Promise<StoryDoc[]> {
+    this.requireIdentity();
+    return readStoryDocs(this.http, locationInvGuid);
+  }
+
+  async locationStories(locationInvGuid: Guid): Promise<LocationStory[]> {
+    this.requireIdentity();
+    return readLocationStories(this.http, locationInvGuid);
+  }
+
+  async mapsOfGame(gameConfigId: number): Promise<number[]> {
+    this.requireIdentity();
+    return readMapIds(this.http, gameConfigId);
+  }
+
+  async mapOfNode(gameConfigId: number, nodeId: number): Promise<number> {
+    this.requireIdentity();
+    return mapIdOf(await this.http.sendRequired<unknown>({ method: 'GET', path: `/LocationMaps/forGameNode/${gameConfigId}/${nodeId}` }));
+  }
+
+  async nodesOfMap(mapId: number): Promise<PlaceNode[]> {
+    this.requireIdentity();
+    return readNodes(this.http, mapId);
+  }
+
+  async scene(gameConfigId: number, nodeId: number): Promise<PlaceScene> {
+    const path = `/LocationNodes/sceneSnapshot/${gameConfigId}/${nodeId}`;
+    return mapScene(await this.http.sendRequired<unknown>({ method: 'GET', path, auth: 'optional' }));
   }
 
   /** Throws `auth` before any request when the stored token cannot possibly work. */

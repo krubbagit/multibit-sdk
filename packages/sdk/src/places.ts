@@ -1,0 +1,114 @@
+// What a save knows about its places: what stands there, the stories that play on arrival, and what could be
+// read ahead. The place the player is at lives in the store; this holds the rest for as long as the save is open.
+
+import type { Guid, Inventory, LocationStory, PlaceNode, PlaceScene, StoryDoc } from './domain';
+import type { GameBackend } from './port';
+
+/**
+ * How places are read. The place the player arrives at is always read at once.
+ *  - `lazy`: nothing else.
+ *  - `neighbors`: also, in the background, the places its navigation items lead to.
+ *  - `all`: also, in the background, every place of the game.
+ */
+export type PlaceLoading = 'lazy' | 'neighbors' | 'all';
+
+/** A place as last read from the save. `row` is the place itself; the store has it for a place visited. */
+interface Known {
+  row?: Inventory;
+  items: readonly Inventory[];
+}
+
+export class Places {
+  readonly known = new Map<Guid, Known>();
+  /** By node id: places the save has no rows for yet, as they are drawn in the editor. */
+  readonly scenes = new Map<number, PlaceScene>();
+  /** By resource id. */
+  readonly docs = new Map<number, StoryDoc>();
+  readonly arrivalStories = new Map<Guid, readonly LocationStory[]>();
+
+  private readonly storyReads = new Map<Guid, Promise<void>>();
+  private readonly nodes = new Map<number, PlaceNode>();
+  private readonly mapOf = new Map<number, number>();
+  private maps: readonly number[] | undefined;
+  /** Maps whose places in `nodes` are up to date. */
+  private readonly current = new Set<number>();
+
+  constructor(
+    private readonly backend: GameBackend,
+    private readonly gameId: number,
+    private readonly mode: PlaceLoading,
+  ) {}
+
+  /** Stories are read once per place, what stands there every time: the game goes on while the player is away. */
+  async read(guid: Guid, row?: Inventory): Promise<readonly Inventory[]> {
+    const [items] = await Promise.all([this.backend.inventoryForLocation(guid), this.readStories(guid)]);
+    this.known.set(guid, { row: row ?? this.known.get(guid)?.row, items });
+    return items;
+  }
+
+  /**
+   * Reads ahead as `mode` says, one place after another. A place that cannot be read is skipped, and is tried again
+   * after the next arrival.
+   * @param targets ids of the nodes the current place leads to
+   */
+  async prefetch(here: Guid, targets: readonly number[], isOpen: () => boolean): Promise<void> {
+    if (this.mode === 'lazy') return;
+    // The server makes the rows of a whole map when the player first enters it. So when this place had none before,
+    // its neighbours have some now.
+    if (![...this.nodes.values()].some(n => n.inventory?.inventoryGuid === here)) {
+      for (const [id, node] of this.nodes) {
+        if (node.inventory) continue;
+        this.nodes.delete(id);
+        this.current.delete(this.mapOf.get(id) as number);
+      }
+    }
+    const attempt = async (step: () => Promise<unknown>): Promise<void> => {
+      if (isOpen()) await step().catch(() => undefined);
+    };
+    if (this.mode === 'all') {
+      await attempt(async () => (this.maps ??= await this.backend.mapsOfGame(this.gameId)));
+      for (const map of this.maps ?? []) {
+        if (!this.current.has(map)) await attempt(() => this.readMap(map));
+      }
+    }
+    for (const id of this.mode === 'all' ? [...this.nodes.keys()] : targets) {
+      await attempt(async () => {
+        if (!this.nodes.has(id)) {
+          const map = this.mapOf.get(id) ?? (await this.backend.mapOfNode(this.gameId, id));
+          if (isOpen()) await this.readMap(map);
+        }
+        const node = this.nodes.get(id);
+        const row = node?.inventory;
+        if (!isOpen()) return;
+        if (row) {
+          if (row.inventoryGuid !== here && !this.known.has(row.inventoryGuid)) await this.read(row.inventoryGuid, row);
+        } else if (node?.isFixed && !this.scenes.has(id)) {
+          this.scenes.set(id, await this.backend.scene(this.gameId, id));
+        }
+      });
+    }
+  }
+
+  private async readMap(map: number): Promise<void> {
+    for (const node of await this.backend.nodesOfMap(map)) {
+      this.nodes.set(node.nodeId, node);
+      this.mapOf.set(node.nodeId, map);
+    }
+    this.current.add(map);
+  }
+
+  /** Never fails: a game is playable without its stories. A failed read is made again on the next visit. */
+  private readStories(guid: Guid): Promise<void> {
+    const running = this.storyReads.get(guid);
+    if (running) return running;
+    const read = Promise.all([this.backend.storiesForLocation(guid), this.backend.locationStories(guid)]).then(
+      ([docs, onArrival]) => {
+        for (const doc of docs) this.docs.set(doc.resourceId, doc);
+        this.arrivalStories.set(guid, onArrival);
+      },
+      () => void this.storyReads.delete(guid),
+    );
+    this.storyReads.set(guid, read);
+    return read;
+  }
+}

@@ -4,6 +4,7 @@ import type { ActionKey, GameContract, NavKey, PlaceKey, ResourceKey, StatKey, S
 import { EntityStatus, ProcessType, ResourceType, WorkflowType, classifyProcess } from './domain';
 import type { GameConfig, GameState, Guid, Inventory, InventoryChange, Process, WorkflowDef } from './domain';
 import { BackendError } from './errors';
+import { Places, type PlaceLoading } from './places';
 import type { GameBackend } from './port';
 import { affordableExecutions } from './rules/affordability';
 import { cooldownRemaining } from './rules/cooldown';
@@ -70,6 +71,27 @@ export interface Place<C extends GameContract> {
 export interface Story<C extends GameContract> {
   readonly key: StoryKey<C> | undefined;
   readonly name: string;
+  /** The story as the editor saved it, when it was read with a place. This version cannot play it. */
+  readonly doc?: unknown;
+}
+
+/** A story that plays when the player arrives at a place. */
+export interface PlaceStory<C extends GameContract> extends Story<C> {
+  /** Meant to play on the first visit only. */
+  readonly once: boolean;
+  /** Repeats in the background instead of playing once through. */
+  readonly loops: boolean;
+  /** The player already has it in the bag, which is how the built-in client marks a `once` story as played. */
+  readonly seen: boolean;
+}
+
+/** A place the player need not be at, as it was last read. */
+export interface PlacePreview<C extends GameContract> extends Place<C> {
+  /** `save`: what stood there in this save. `scene`: what stands there when a game starts, without any id. */
+  readonly from: 'save' | 'scene';
+  /** The background, for an `<img>`. */
+  readonly imageUrl?: string;
+  readonly items: readonly Pick<Item<C>, 'key' | 'name' | 'quantity' | 'imageUrl'>[];
 }
 
 export interface ActionResult<C extends GameContract> {
@@ -155,6 +177,9 @@ export class Save<C extends GameContract> {
   readonly inventory: SaveInventory<C>;
 
   private readonly store: SaveStore;
+  private readonly places: Places;
+  private prefetching: Promise<void> = Promise.resolve();
+  private readonly keyOfResource = new Map<number, ResourceKey<C>>();
   private readonly keyOfLevel = new Map<number, ResourceKey<C>>();
   private readonly keyOfWorkflow = new Map<Guid, ActionKey<C>>();
   private readonly starting = new Set<Guid>();
@@ -171,10 +196,13 @@ export class Save<C extends GameContract> {
     config: GameConfig,
     state: GameState,
     private readonly isOpen: (save: Save<C>) => boolean,
+    places: PlaceLoading,
   ) {
     this.id = state.gameStateId;
     this.store = new SaveStore(config, state, backend.clock.now());
+    this.places = new Places(backend, contract.gameId, places);
     for (const [key, resource] of Object.entries(contract.resources)) {
+      this.keyOfResource.set(resource.id, key as ResourceKey<C>);
       for (const level of resource.levels) this.keyOfLevel.set(level.id, key as ResourceKey<C>);
     }
     for (const [key, action] of Object.entries(contract.actions)) {
@@ -195,6 +223,59 @@ export class Save<C extends GameContract> {
   /** The place the player is at. */
   get place(): Place<C> | undefined {
     return this.placeOf(this.store.locationInvGuid);
+  }
+
+  /** The stories that play on arrival at the current place, in order. Empty when they could not be read. */
+  stories(): PlaceStory<C>[] {
+    const { index, locationInvGuid, playerCharInvGuid } = this.store;
+    return (this.places.arrivalStories.get(locationInvGuid ?? '') ?? []).map(s => ({
+      ...this.story(s.resourceId, s.name || index.resource(s.resourceId)?.name || ''),
+      once: s.once,
+      loops: s.loops,
+      seen: this.store.rows(
+        i => i.parentInvGuid === playerCharInvGuid && index.level(i.resourceLevelId)?.resourceId === s.resourceId,
+      ).length > 0,
+    }));
+  }
+
+  /**
+   * Another place, as last read: one visited since the save was opened, or one read ahead (see `places` in
+   * `createClient`). Undefined when it was not read. Makes no request.
+   */
+  peek(place: PlaceKey<C>): PlacePreview<C> | undefined {
+    for (const [guid, { row = this.store.row(guid), items }] of this.places.known) {
+      if (!row || this.keyOfLevel.get(row.resourceLevelId) !== place) continue;
+      return {
+        key: place,
+        name: this.nameOf(row),
+        from: 'save',
+        ...(row.fullImgPath ? { imageUrl: row.fullImgPath } : {}),
+        items: items
+          .filter(i => i.parentInvGuid === guid && i.inventoryGuid !== this.store.playerCharInvGuid && isThere(i))
+          .map(i => this.look(i)),
+      };
+    }
+    for (const scene of this.places.scenes.values()) {
+      if (this.keyOfResource.get(scene.resourceId) !== place) continue;
+      return {
+        key: place,
+        name: scene.name,
+        from: 'scene',
+        ...(scene.imgPath ? { imageUrl: scene.imgPath } : {}),
+        items: scene.items.map(i => ({
+          key: this.keyOfResource.get(i.resourceId),
+          name: i.name ?? this.store.index.resource(i.resourceId)?.name ?? '',
+          quantity: amount(i),
+          ...(i.imgPath ? { imageUrl: i.imgPath } : {}),
+        })),
+      };
+    }
+    return undefined;
+  }
+
+  /** Resolves when reading ahead is done, for a loading screen. Never fails. */
+  whenPrefetched(): Promise<void> {
+    return this.prefetching;
   }
 
   /** The navigation items at the current place, also those the player cannot use yet. */
@@ -331,7 +412,17 @@ export class Save<C extends GameContract> {
   /** @internal reads what lies at the current place, which the save itself does not carry */
   async loadPlace(): Promise<void> {
     const place = this.store.locationInvGuid;
-    if (place) this.store.setLocationInventory(await this.backend.inventoryForLocation(place));
+    if (place) this.store.setLocationInventory(await this.places.read(place, this.store.row(place)));
+  }
+
+  /** @internal starts reading ahead from the current place; nothing waits for it */
+  prefetch(): void {
+    this.prefetching = this.prefetching.then(async () => {
+      const here = this.store.locationInvGuid;
+      if (!here) return;
+      const targets = this.navs().map(n => this.store.index.workflow(this.contract.actions[n.action].workflowGuid)?.destNodeId);
+      await this.places.prefetch(here, targets.filter(id => id !== undefined), () => this.isOpen(this));
+    });
   }
 
   // ---- internals ------------------------------------------------------------------------------
@@ -467,6 +558,7 @@ export class Save<C extends GameContract> {
     if (this.store.locationInvGuid === before) return;
     try {
       await this.loadPlace();
+      this.prefetch();
     } catch {
       this.stale = true;
     }
@@ -535,7 +627,7 @@ export class Save<C extends GameContract> {
     // The place counts its visits, which is nothing the player got.
     const rows = collectChanges(p).filter(row => row.inventoryGuid !== arrived);
     const changes = this.changes(rows);
-    const stories = this.stories(rows);
+    const stories = this.storiesGot(rows);
     const place = this.placeOf(arrived);
     const message = p.warnMsg ?? p.infoMsg;
     if (p.status === EntityStatus.Cancelled) {
@@ -546,11 +638,16 @@ export class Save<C extends GameContract> {
     return { ...base, status: running ? 'active' : 'awarded', changes, stories, ...(place ? { place } : {}), ...(message ? { message } : {}) };
   }
 
-  private stories(rows: readonly InventoryChange[]): Story<C>[] {
+  private storiesGot(rows: readonly InventoryChange[]): Story<C>[] {
     const got = rows.filter(
       r => r.rscType === ResourceType.Lore && r.parentInvGuid === this.store.playerCharInvGuid && (r.qtyChg ?? 0) > 0,
     );
-    return got.map(r => ({ key: this.keyOfLevel.get(r.resourceLevelId) as string as StoryKey<C> | undefined, name: this.nameOf(r) }));
+    return got.map(r => this.story(this.store.index.level(r.resourceLevelId)?.resourceId ?? r.rscId, this.nameOf(r)));
+  }
+
+  private story(resourceId: number, name: string): Story<C> {
+    const doc = this.places.docs.get(resourceId)?.doc;
+    return { key: this.keyOfResource.get(resourceId) as string as StoryKey<C> | undefined, name, ...(doc === undefined ? {} : { doc }) };
   }
 
   /** One entry per resource: an answer can touch several stacks of the same thing. */
@@ -585,18 +682,21 @@ export class Save<C extends GameContract> {
       );
     }
     return rows.map(i => {
-      const level = index.level(i.resourceLevelId);
-      const imageUrl = i.imgPath ?? level?.imgPath ?? index.resource(level?.resourceId ?? -1)?.imgPath;
-      return {
-        id: i.inventoryGuid,
-        key: this.keyOfLevel.get(i.resourceLevelId),
-        name: this.nameOf(i),
-        level: level?.level ?? i.lvl,
-        quantity: amount(i),
-        where,
-        ...(imageUrl ? { imageUrl } : {}),
-      };
+      const level = index.level(i.resourceLevelId)?.level ?? i.lvl;
+      return { id: i.inventoryGuid, level, where, ...this.look(i) };
     });
+  }
+
+  private look(i: Inventory): Pick<Item<C>, 'key' | 'name' | 'quantity' | 'imageUrl'> {
+    const { index } = this.store;
+    const level = index.level(i.resourceLevelId);
+    const imageUrl = i.imgPath ?? level?.imgPath ?? index.resource(level?.resourceId ?? -1)?.imgPath;
+    return {
+      key: this.keyOfLevel.get(i.resourceLevelId),
+      name: this.nameOf(i),
+      quantity: amount(i),
+      ...(imageUrl ? { imageUrl } : {}),
+    };
   }
 
   private stat(stat: StatKey<C>): number {
@@ -612,7 +712,11 @@ export class Save<C extends GameContract> {
 }
 
 /** The server marks unlimited stock with a negative quantity. */
-const amount = (i: Inventory): number => (i.quantity < 0 ? Infinity : i.quantity);
+const amount = (i: { quantity: number }): number => (i.quantity < 0 ? Infinity : i.quantity);
+
+/** Not used up, for sale, or still being built. */
+const isThere = (i: Inventory): boolean =>
+  i.quantity !== 0 && !i.inShop && i.status !== EntityStatus.Deleted && i.status !== EntityStatus.Draft;
 
 function failed<C extends GameContract>(reason: Reason): ActionResult<C> {
   return { status: 'failed', changes: [], stories: [], quantity: 0, reason };

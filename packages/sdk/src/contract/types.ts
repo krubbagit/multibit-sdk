@@ -77,8 +77,8 @@ export interface ContractNav {
 export interface ContractPlace {
   readonly resourceId: number;
   /**
-   * Keys in `navs` of the navigation items that stand here when a game starts. Left out when unknown: only a
-   * place that some navigation item leads to can be read, which often excludes the first one.
+   * Keys in `navs` of the navigation items that stand here when a game starts. Left out when unknown: without a
+   * token only a place that some navigation item leads to can be read, which often excludes the first one.
    */
   readonly navs?: readonly string[];
 }

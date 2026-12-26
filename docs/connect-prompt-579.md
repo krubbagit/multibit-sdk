@@ -13,7 +13,8 @@ Setup:
 1. Create a Vite project with the `vanilla-ts` template and run `npm install <SDK>/packages/sdk`.
 2. Read `node_modules/@multibit/sdk/AGENTS.md` and `node_modules/@multibit/sdk/README.md` before writing code.
 3. Run `npx --no-install multibit contract 579 --out src/multibit.contract.ts`. If it says the game cannot be read,
-   stop and tell me to set it to Direct Link.
+   stop and tell me to set it to Direct Link. A warning that `startLocation` could not be read is fine:
+   `save.navs()` knows its navigation items.
 4. Keep the dev server on port 5173. The API refuses other addresses.
 
 The game: a woodcutter starts with 30 gold beside a tree, a shop and an old journal.
@@ -26,9 +27,9 @@ The game: a woodcutter starts with 30 gold beside a tree, a shop and an old jour
 - The navigation item `toOverlook` leads to the overlook and costs 1 gold. Nothing leads back.
 
 Build one page with: the gold count, the name of the current place, a "go to" button for every entry of `save.navs()`
-that calls `save.travel` with it, the bag, what lies at the place, the shop, a button for every other action in
+that calls `save.travel` with it, the names of the stories in `save.stories()`, the bag, what lies at the place, the shop, a button for every other action in
 `save.available()`, and a line that says what the last action changed or why it was refused. Reloading the page must
-continue the same save.
+continue the same save. Keep the default loading of places: each one is read when the player arrives.
 
 Done means: from a fresh page I can buy the axe, harvest the tree, sell the wood and see the gold change each time, a
 reload shows the same numbers, and travelling to the overlook changes the place on the page. `npx tsc --noEmit` passes.

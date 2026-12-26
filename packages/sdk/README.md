@@ -18,6 +18,7 @@ server; you build the screens.
 
    Use `--format json` for plain JavaScript and `--api https://localhost:7182/api` for a local server.
    Run it again after changing the game's rules. A renamed action then shows up as a type error.
+   To include every place of the game, also the first one, give it a player's token: see [Places](#places).
 4. Play:
 
    ```ts
@@ -114,6 +115,8 @@ setInterval(() => {
 | `save.run(action, { quantity, target })` | Runs an action. Returns `awarded`, `active` (it takes time) or `failed` with a `reason`. |
 | `save.navs()` | The ways out of the current place, each with a `name`, where it leads (`to`, `toName`) and a `reason` when the player cannot use it now. |
 | `save.travel(nav)` | Travels with one of them. On arrival the result has `place` and `save` shows the new place. |
+| `save.stories()` | The stories that play on arrival at the current place, in order. |
+| `save.peek(place)` | Another place as last read: `name`, `imageUrl`, `items`. Undefined when it was not read. |
 | `save.collect(processId)` | Finishes an action whose time is up. |
 | `save.endTurn()` | Ends the turn in a turn-based game. |
 | `save.available()` | The actions that would start now, and how many at most. |
@@ -141,8 +144,47 @@ destination.
   for the stories that came with it. This version cannot play a story; show its name.
 - A trip that takes time is a normal timed action: `active` first, then `save.collect`, and the player arrives then.
 - In the contract, `navs` lists every navigation item with its destination, and `places.<key>.navs` the ones a place
-  shows at the start of a game. A place without `navs` could not be read, usually the first place of the game. An item
-  with no position on the scene is left out too. Use `save.navs()` for what is really there.
+  shows at the start of a game. A place without `navs` could not be read (see below). An item with no position on the
+  scene is left out too. Use `save.navs()` for what is really there.
+
+## Places
+
+The game's rules are read once. What stands at a place is read when the player arrives there, as MultiBit's own client
+does. `createClient({ contract, places })` chooses whether to read ahead as well:
+
+| `places` | Read when the player arrives | Read ahead, in the background |
+|---|---|---|
+| `'lazy'` (default) | What stands there, every time; its stories, the first time | Nothing |
+| `'neighbors'` | The same | The places the current navigation items lead to |
+| `'all'` | The same | Every place of the game |
+
+Reading ahead never delays a call. It makes arriving cheaper (one request instead of three) and fills
+`save.peek('mine')`, for example to load images early. `await save.whenPrefetched()` waits for it, for a loading screen.
+`'all'` makes about three requests per place, so keep it for small games.
+
+What can be read ahead depends on the save. The server creates the places of a whole map when the player first enters
+that map; the first map is ready from the start.
+
+- **On a map the player has entered**, also a place never visited: everything. `peek` says `from: 'save'`.
+- **On a map the player has not entered**: only the name, the background and what stands there when a game starts, as
+  drawn in the editor (`from: 'scene'`). No stories, and nothing that belongs to this save.
+- **A place the game picks at random**: nothing, until the player has been there.
+
+`peek` shows a place as it was when last read. Arriving always reads what stands there again.
+
+**Stories.** `save.stories()` lists what plays on arrival: `name`, `once` (first visit only), `loops`, `seen`, and `doc`, the
+story as the editor saved it. This version has no player for `doc`. It also does not record that a `once` story was
+shown, so remember that yourself. When stories cannot be read the list is empty, and the next visit tries again.
+
+**Every place in the contract.** Without a token the generator finds a place only when a navigation item leads to it, and
+names the ones it missed. With the token of any signed-in player it reads all of them:
+
+```sh
+MULTIBIT_TOKEN=... npx --no-install multibit contract <gameId> --out src/multibit.contract.ts
+```
+
+A page that uses this SDK keeps its guest's token in `localStorage`, under `multibit:<API root>:<gameId>:token`. Treat it
+like a password: it is that player's session. The generator only reads with it, and never prints or saves it.
 
 ## Errors
 
@@ -161,7 +203,7 @@ A refusal (not enough gold, on cooldown, server says no) is a normal result: `st
 
 ## Not in this version
 
-Travel by clicking a map, picking up and dropping items, playing stories and dialogs, sounds, accounts with an
+Travel by clicking a map, picking up and dropping items, playing stories and dialogs (you get their documents), sounds, accounts with an
 email, and live events.
 
 `@multibit/sdk/rules` exports the pure rule functions behind `run` and `available`, for tools and tests.
