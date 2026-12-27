@@ -1,7 +1,7 @@
 // One open save, in the terms a front end uses: actions, items and processes by contract key.
 
 import type { ActionKey, GameContract, NavKey, PlaceKey, ResourceKey, StatKey, StoryKey } from './contract/types';
-import { EntityStatus, ProcessType, ResourceType, WorkflowType, classifyProcess } from './domain';
+import { EntityStatus, NULL_GUID, ProcessType, ResourceType, WorkflowType, classifyProcess, newGuid } from './domain';
 import type { GameConfig, GameState, Guid, Inventory, InventoryChange, Process, WorkflowDef } from './domain';
 import { BackendError } from './errors';
 import { Places, type PlaceLoading } from './places';
@@ -30,6 +30,10 @@ export interface Item<C extends GameContract> {
   /** `Infinity` for unlimited stock. */
   readonly quantity: number;
   readonly where: Where;
+  /** Set on something at the place that `save.pickUp` would take. */
+  readonly canPickUp?: true;
+  /** Set on something in the bag that `save.drop` would leave at the place. */
+  readonly canDrop?: true;
   /** For an `<img>`. The image host sends no CORS headers, so a canvas that draws it cannot be read back. */
   readonly imageUrl?: string;
 }
@@ -665,7 +669,7 @@ export class Save<C extends GameContract> {
   private changes(rows: readonly InventoryChange[]): Change<C>[] {
     const merged = new Map<number, { key: ResourceKey<C> | undefined; name: string; delta: number; leveledUpTo?: number }>();
     for (const row of rows) {
-      if (!row.qtyChg && !row.leveledUpTo) continue;
+      if (row.inShop || (!row.qtyChg && !row.leveledUpTo)) continue; // a shop's stock is not the player's
       const id = row.rscId || row.resourceLevelId;
       const entry = merged.get(id) ?? { key: this.keyOfLevel.get(row.resourceLevelId), name: this.nameOf(row), delta: 0 };
       entry.delta += row.qtyChg ?? 0;
@@ -694,8 +698,75 @@ export class Save<C extends GameContract> {
     }
     return rows.map(i => {
       const level = index.level(i.resourceLevelId)?.level ?? i.lvl;
-      return { id: i.inventoryGuid, level, where, ...this.look(i) };
+      const move = where === 'place' ? { canPickUp: true as const } : { canDrop: true as const };
+      return { id: i.inventoryGuid, level, where, ...this.look(i), ...(where !== 'shop' && this.movable(i, where) ? move : {}) };
     });
+  }
+
+  /** The game marks what the player may carry (`canTx`) and what must stay in the bag (`noDrop`). */
+  private movable(i: Inventory, where: Where): boolean {
+    const { index } = this.store;
+    const meta = index.resource(i.rscId)?.meta ?? index.resource(index.level(i.resourceLevelId)?.resourceId ?? -1)?.meta;
+    return meta?.canTx === 1 && (where === 'place' || meta.noDrop !== 1);
+  }
+
+  /** Takes something that lies at the current place into the bag: all of the stack, or `quantity` of it. */
+  pickUp(item: Item<C> | string, options: { quantity?: number } = {}): Promise<ActionResult<C>> {
+    return this.move(item, 'place', options.quantity);
+  }
+
+  /** Leaves something from the bag at the current place: all of the stack, or `quantity` of it. */
+  drop(item: Item<C> | string, options: { quantity?: number } = {}): Promise<ActionResult<C>> {
+    return this.move(item, 'player', options.quantity);
+  }
+
+  /** Pick up and drop are transfers, not workflows: the row changes its parent, as in the built-in client. */
+  private async move(item: Item<C> | string, from: 'place' | 'player', wanted: number | undefined): Promise<ActionResult<C>> {
+    if (wanted !== undefined && (!Number.isInteger(wanted) || wanted < 1)) {
+      throw new BackendError('precondition', 'quantity must be a whole number of at least 1.');
+    }
+    await this.ready();
+    const { playerCharInvGuid, locationInvGuid } = this.store;
+    const id = typeof item === 'string' ? item : item.id;
+    const fromGuid = from === 'place' ? locationInvGuid : playerCharInvGuid;
+    const row = this.store.row(id);
+    if (!row || !fromGuid || !locationInvGuid || row.parentInvGuid !== fromGuid || row.inShop || row.inventoryGuid === playerCharInvGuid) {
+      return failed({ code: 'target_missing', message: from === 'place' ? 'That is not here.' : 'You do not carry that.' });
+    }
+    if (!this.movable(row, from)) {
+      const message = from === 'place' ? `${this.nameOf(row)} cannot be picked up.` : `${this.nameOf(row)} cannot be dropped.`;
+      return failed({ code: 'not_movable', message });
+    }
+    const quantity = wanted ?? Math.max(1, row.quantity);
+    if (quantity > row.quantity) return failed({ code: 'quantity_out_of_range', message: `There are only ${row.quantity}.` });
+    if (this.starting.has(row.inventoryGuid)) return failed({ code: 'in_progress', message: 'Already in progress.' });
+
+    const carried = (): number =>
+      this.store.rows(i => i.parentInvGuid === playerCharInvGuid && i.resourceLevelId === row.resourceLevelId).reduce((n, i) => n + amount(i), 0);
+    const before = carried();
+    this.starting.add(row.inventoryGuid);
+    try {
+      const answer = await this.backend.startProcess({
+        processGuid: newGuid(),
+        procType: ProcessType.IsTransfer,
+        workflowType: from === 'place' ? WorkflowType.Pickup : WorkflowType.Drop,
+        targetInvGuid: row.inventoryGuid,
+        destParentInvGuid: from === 'place' ? playerCharInvGuid : locationInvGuid,
+        playerInvGuid: playerCharInvGuid ?? NULL_GUID,
+        locationInvGuid,
+        quantity,
+      });
+      const result = await this.accept(answer, quantity);
+      if (result.status === 'failed') return result;
+      // The answer names rows on both sides of the move. Report it as the player sees it: what the bag gained or lost.
+      const delta = carried() - before;
+      const changes = delta ? [{ key: this.keyOfLevel.get(row.resourceLevelId), name: this.nameOf(row), delta }] : [];
+      return { ...result, changes };
+    } catch (e) {
+      return await this.refusedOrThrow(e);
+    } finally {
+      this.starting.delete(row.inventoryGuid);
+    }
   }
 
   private look(i: Inventory): Pick<Item<C>, 'key' | 'name' | 'quantity' | 'imageUrl'> {

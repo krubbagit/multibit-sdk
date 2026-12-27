@@ -20,7 +20,8 @@ MultiBit game (in the editor, or by asking an AI that has the MultiBit tools). K
 
 - Actions on things that stand at a place or sit in the bag: buy, sell, produce, harvest, craft, build, upgrade.
 - Timed actions, turns (`save.endTurn()`), and travel with navigation items.
-- Not yet: picking up and dropping, travel by clicking a map, playing a story, equipping gear.
+- Picking up what lies at a place and dropping it again (`save.pickUp`, `save.drop`).
+- Not yet: travel by clicking a map, playing a story, equipping gear.
 
 Then set the game to **Direct Link** (or higher). A Draft game cannot be read by the contract generator or by guests.
 

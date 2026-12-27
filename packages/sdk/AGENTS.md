@@ -24,5 +24,7 @@ For AI coding agents. The README has the full example and the table of calls.
 - Show prices and rewards from the contract's `inputs` and `outputs`, not from numbers typed into the code.
 - A game without a bundler: see `docs/static-site-guide.md` in the repository (one script file, a JSON contract).
 - Read `save.inventory.list('place')` as well as the bag: actions can leave things at the place.
-- Not available: travel by map, pickup and drop, playing stories (you get names and raw documents), sounds, e-mail accounts. Do not fake them; tell the user.
+- For each `inventory.list('place')` item with `canPickUp`, draw a Pick up button (`save.pickUp(item)`); `save.drop(item)` for bag items
+  with `canDrop`. Many games leave a needed tool lying at the start place: without the button the player can get stuck.
+- Not available: travel by map, equipping gear, playing stories (you get names and raw documents), sounds, e-mail accounts. Do not fake them; tell the user.
 - Develop on `http://localhost:5173`. Other addresses are blocked by the API until the server allows them.

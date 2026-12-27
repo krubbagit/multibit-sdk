@@ -118,6 +118,7 @@ setInterval(() => {
 | `save.travel(nav)` | Travels with one of them. On arrival the result has `place` and `save` shows the new place. |
 | `save.stories()` | The stories that play on arrival at the current place, in order. |
 | `save.peek(place)` | Another place as last read: `name`, `imageUrl`, `items`. Undefined when it was not read. |
+| `save.pickUp(item)` / `save.drop(item)` | Takes something lying at the place into the bag, or leaves something from the bag there. Items that allow it have `canPickUp` / `canDrop` in `inventory.list`. `{ quantity }` moves part of a stack. |
 | `save.collect(processId)` | Finishes an action whose time is up. |
 | `save.endTurn()` | Ends the turn in a turn-based game. |
 | `save.available()` | The actions that would start now, and how many at most. |
@@ -208,7 +209,7 @@ A refusal (not enough gold, on cooldown, server says no) is a normal result: `st
 
 ## Not in this version
 
-Travel by clicking a map, picking up and dropping items, playing stories and dialogs (you get their documents), sounds, accounts with an
+Travel by clicking a map, equipping gear, playing stories and dialogs (you get their documents), sounds, accounts with an
 email, and live events.
 
 `@multibit/sdk/rules` exports the pure rule functions behind `run` and `available`, for tools and tests.

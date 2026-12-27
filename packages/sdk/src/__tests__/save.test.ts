@@ -91,6 +91,71 @@ describe('reading a save', () => {
   });
 });
 
+describe('pick up and drop', () => {
+  const dreamHere = inv({ resourceLevelId: L579.dream, rscType: ResourceType.Lore, quantity: 2, parentInvGuid: LOC });
+
+  it('marks what can be picked up and dropped', async () => {
+    const save = await world({ extra: [dreamHere] }).saves.new();
+    const here = new Map(save.inventory.list('place').map(i => [i.key, i.canPickUp]));
+    expect(here.get('theWoodcuttersDream')).toBe(true);
+    expect(here.get('oldJournal')).toBeUndefined(); // the game does not let it be moved
+    expect(save.inventory.list().every(i => i.canPickUp === undefined)).toBe(true);
+  });
+
+  it('picks up with a transfer to the player and applies the answer', async () => {
+    const w = world({ extra: [dreamHere] });
+    w.backend.handlers.startProcess = async req =>
+      proc({ processGuid: req.processGuid, procType: ProcessType.IsTransfer, changes: [change({ ...dreamHere, parentInvGuid: PLAYER }, { qtyChg: 0 })] });
+    const save = await w.saves.new();
+    const item = save.inventory.list('place').find(i => i.key === 'theWoodcuttersDream')!;
+    const result = await save.pickUp(item);
+    const [request] = argsOf(w.backend, 'startProcess') as [Record<string, unknown>];
+    expect(request).toMatchObject({
+      procType: ProcessType.IsTransfer,
+      workflowType: WorkflowType.Pickup,
+      targetInvGuid: dreamHere.inventoryGuid,
+      destParentInvGuid: PLAYER,
+      quantity: 2,
+    });
+    expect(request.workflowGuid).toBeUndefined();
+    expect(result.status).toBe('awarded');
+    expect(result.changes.map(c => [c.key, c.delta])).toEqual([['theWoodcuttersDream', 2]]);
+    expect(save.inventory.count('theWoodcuttersDream')).toBe(2);
+    expect(save.inventory.list('place').map(i => i.key)).not.toContain('theWoodcuttersDream');
+  });
+
+  it('drops part of a stack at the place', async () => {
+    const carried = inv({ resourceLevelId: L579.dream, rscType: ResourceType.Lore, quantity: 3, parentInvGuid: PLAYER });
+    const w = world({ extra: [carried] });
+    w.backend.handlers.startProcess = async req =>
+      proc({
+        processGuid: req.processGuid,
+        procType: ProcessType.IsTransfer,
+        changes: [
+          change(carried, { quantity: 2, qtyChg: -1 }),
+          change(inv({ resourceLevelId: L579.dream, rscType: ResourceType.Lore, quantity: 1, parentInvGuid: LOC }), { qtyChg: 1 }),
+        ],
+      });
+    const save = await w.saves.new();
+    const result = await save.drop(carried.inventoryGuid, { quantity: 1 });
+    const [request] = argsOf(w.backend, 'startProcess') as [Record<string, unknown>];
+    expect(request).toMatchObject({ workflowType: WorkflowType.Drop, targetInvGuid: carried.inventoryGuid, destParentInvGuid: LOC, quantity: 1 });
+    expect(result.changes.map(c => [c.key, c.delta])).toEqual([['theWoodcuttersDream', -1]]);
+    expect(save.inventory.count('theWoodcuttersDream')).toBe(2);
+  });
+
+  it('refuses before any request what the game does not let the player move', async () => {
+    const w = world({ extra: [dreamHere] });
+    const save = await w.saves.new();
+    const journal = save.inventory.list('place').find(i => i.key === 'oldJournal')!;
+    expect((await save.pickUp(journal)).reason?.code).toBe('not_movable');
+    expect((await save.pickUp('nope')).reason?.code).toBe('target_missing');
+    expect((await save.drop(dreamHere.inventoryGuid)).reason?.code).toBe('target_missing'); // it is not in the bag
+    expect((await save.pickUp(dreamHere.inventoryGuid, { quantity: 5 })).reason?.code).toBe('quantity_out_of_range');
+    expect(w.backend.calls).not.toContain('startProcess');
+  });
+});
+
 describe('run', () => {
   it('sends the shop row, applies the answer and reports merged changes', async () => {
     const w = world();
@@ -137,6 +202,23 @@ describe('run', () => {
     const loads = w.backend.calls.filter(c => c === 'loadGame').length;
     await save.run('wood.buy');
     expect(w.backend.calls.filter(c => c === 'loadGame').length).toBe(loads + 1);
+  });
+
+  it('a sale reports what the player lost, not what the shop gained', async () => {
+    const w = world({ extra: [bagWood] });
+    const gold = w.row(L579.gold);
+    w.backend.handlers.startProcess = async req =>
+      proc({
+        processGuid: req.processGuid,
+        changes: [
+          change(bagWood, { quantity: 5, qtyChg: -1 }),
+          change(w.row(L579.wood, inShop), { quantity: 21, qtyChg: 1 }), // the stall takes it into stock
+          change(gold, { quantity: 32, qtyChg: 2 }),
+        ],
+      });
+    const save = await w.saves.new();
+    const result = await save.run('wood.sell');
+    expect(result.changes.map(c => [c.key, c.delta])).toEqual([['wood', -1], ['gold', 2]]);
   });
 
   it('refuses before any request when something is missing', async () => {
