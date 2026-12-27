@@ -580,7 +580,11 @@ export class Save<C extends GameContract> {
   }
 
   private async refusedOrThrow(e: unknown): Promise<ActionResult<C>> {
-    if (e instanceof BackendError && e.kind === 'rejected') return failed({ code: e.code ?? 'rejected', message: e.message });
+    if (e instanceof BackendError && e.kind === 'rejected') {
+      // The local check allowed this and the server did not, so what this page knows may be out of date: read it again next time.
+      this.stale = true;
+      return failed({ code: e.code ?? 'rejected', message: e.message });
+    }
     throw await this.lost(e);
   }
 

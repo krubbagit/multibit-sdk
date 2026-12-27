@@ -204,6 +204,20 @@ describe('run', () => {
     expect(w.backend.calls.filter(c => c === 'loadGame').length).toBe(loads + 1);
   });
 
+  it('reads the save again after the server refuses a start the local check allowed', async () => {
+    // Seen live: another tab spent the coins, the engine refused the Buy, and the page went on showing the old coins.
+    const w = world();
+    w.backend.handlers.startProcess = async () => {
+      throw new BackendError('rejected', "Resource 'Gold' quantity must be >= 5 in inventory.", { status: 400 });
+    };
+    const save = await w.saves.new();
+    const result = await save.run('wood.buy');
+    expect(result).toMatchObject({ status: 'failed', reason: { code: 'rejected' } });
+    const loads = w.backend.calls.filter(c => c === 'loadGame').length;
+    await save.catchUp();
+    expect(w.backend.calls.filter(c => c === 'loadGame').length).toBe(loads + 1);
+  });
+
   it('a sale reports what the player lost, not what the shop gained', async () => {
     const w = world({ extra: [bagWood] });
     const gold = w.row(L579.gold);
