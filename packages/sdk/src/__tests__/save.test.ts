@@ -125,6 +125,20 @@ describe('run', () => {
     expect(w.backend.calls).not.toContain('startProcess');
   });
 
+  it('reports a start the server did nothing for as failed, and reads the save again', async () => {
+    // The page thought the player could pay; another tab had spent the gold. The engine answers Awarded with quantity 0.
+    const w = world();
+    w.backend.handlers.startProcess = async req =>
+      proc({ processGuid: req.processGuid, quantity: 0, infoMsg: 'Produced 0 of 1 — not enough inputs.' });
+    const save = await w.saves.new();
+    const result = await save.run('wood.buy');
+    expect(result.status).toBe('failed');
+    expect(result.reason).toEqual({ code: 'nothing_done', message: 'Produced 0 of 1 — not enough inputs.' });
+    const loads = w.backend.calls.filter(c => c === 'loadGame').length;
+    await save.run('wood.buy');
+    expect(w.backend.calls.filter(c => c === 'loadGame').length).toBe(loads + 1);
+  });
+
   it('refuses before any request when something is missing', async () => {
     const w = world({ gold: 3 });
     const save = await w.saves.new();

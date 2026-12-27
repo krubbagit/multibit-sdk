@@ -535,6 +535,12 @@ export class Save<C extends GameContract> {
     const place = this.store.locationInvGuid;
     this.store.apply(p, this.backend.clock.now());
     await this.followPlayer(place);
+    // The engine answers a start it could not pay for with Awarded, quantity 0 and no changes (a Produce whose inputs
+    // another tab spent). The local check let it through, so what this page knows is out of date: read it again.
+    if (p.status === EntityStatus.Awarded && p.quantity === 0 && collectChanges(p).length === 0) {
+      this.stale = true;
+      return failed({ code: 'nothing_done', message: p.infoMsg ?? p.warnMsg ?? 'Nothing happened.' });
+    }
     return this.result(p, quantity, this.arrival(p, place));
   }
 
