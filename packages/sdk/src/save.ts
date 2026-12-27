@@ -8,7 +8,7 @@ import { Places, type PlaceLoading } from './places';
 import type { GameBackend } from './port';
 import { affordableExecutions } from './rules/affordability';
 import { cooldownRemaining } from './rules/cooldown';
-import { capableGear, requiredCapability } from './rules/eligibility';
+import { capableGear, clampQuantity, requiredCapability } from './rules/eligibility';
 import { buyList, sellList } from './rules/lists';
 import { completionRequest, effectiveTotals, processProgress, requiresUnpack, workflowOf } from './rules/process-timing';
 import { requirementLines } from './rules/requirement-message';
@@ -349,6 +349,11 @@ export class Save<C extends GameContract> {
 
     const check = this.check(workflow, options.target);
     if ('code' in check) return failed(check);
+    // The request is clamped to what the target row holds. Say so instead of quietly running fewer.
+    const most = clampQuantity(quantity, check.target);
+    if (most < quantity) {
+      return failed({ code: 'quantity_out_of_range', message: `Only ${most} at a time here.` });
+    }
     const lock = check.target?.inventoryGuid ?? workflow.workflowGuid;
     if (this.starting.has(lock)) return failed({ code: 'in_progress', message: 'Already in progress.' });
 

@@ -116,6 +116,15 @@ describe('run', () => {
     expect(save.inventory.count('wood')).toBe(2);
   });
 
+  it('refuses a quantity the target cannot give instead of quietly running fewer', async () => {
+    const w = world();
+    const save = await w.saves.new();
+    const result = await save.run('axe.buy', { quantity: 3 }); // one axe in stock
+    expect(result.status).toBe('failed');
+    expect(result.reason).toEqual({ code: 'quantity_out_of_range', message: 'Only 1 at a time here.' });
+    expect(w.backend.calls).not.toContain('startProcess');
+  });
+
   it('refuses before any request when something is missing', async () => {
     const w = world({ gold: 3 });
     const save = await w.saves.new();
