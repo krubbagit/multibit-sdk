@@ -49,7 +49,7 @@ export function createClient<const C extends GameContract>(options: ClientOption
   // Per API and game, so a local and a hosted run from one page do not share a guest.
   const prefix = `multibit:${baseUrl}:${options.contract.gameId}`;
   const tokens = createTokenStore(storage, `${prefix}:token`);
-  const players = createPlayers(createRemoteHttp({ baseUrl, fetchImpl: options.fetch, tokens }), storage, `${prefix}:guest`);
+  const players = createPlayers(createRemoteHttp({ baseUrl, fetchImpl: options.fetch, tokens }), storage, `${prefix}:guest`, `${prefix}:email`);
   const backend = new RemoteBackend({ baseUrl, fetchImpl: options.fetch, tokens });
   return { contract: options.contract, players, saves: createSaves(options.contract, backend, players, options.places) };
 }

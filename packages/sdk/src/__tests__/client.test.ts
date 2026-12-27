@@ -57,6 +57,113 @@ describe('players', () => {
   });
 });
 
+describe('players: sign-in by emailed code', () => {
+  const guestKey = `multibit:${BASE}:579:guest`;
+  const tokenKey = `multibit:${BASE}:579:token`;
+  const emailKey = `multibit:${BASE}:579:email`;
+  const ACCOUNT = makeJwt({}, 'email-account');
+  const codeRoutes = (login: () => Response = () => data(ACCOUNT)) => ({
+    'POST /Authentication/emailCode': () => jsonResponse(200, {}),
+    'POST /Authentication/emailCode/login': login,
+  });
+  const invalidCode = (): Response => jsonResponse(400, { message: 'That code did not work.', code: 'invalidEmailCode' });
+
+  it('a guest asks with its token, and the right code turns it into an email player', async () => {
+    const storage = memoryStorage();
+    const s = server(codeRoutes());
+    const client = connect(s, storage);
+    await client.players.guest();
+    const guestToken = storage.getItem(tokenKey);
+    expect(client.players.email()).toBeUndefined();
+
+    await client.players.requestEmailCode('Ann@Example.com');
+    expect(await client.players.signInWithCode('Ann@Example.com', ' 123456 ')).toBe(true);
+
+    expect(s.routes()).toEqual([
+      'POST /Authentication/register',
+      'POST /Authentication/emailCode',
+      'POST /Authentication/emailCode/login',
+    ]);
+    expect(JSON.parse(s.calls[1].body ?? '')).toEqual({ email: 'Ann@Example.com' });
+    expect(s.calls[1].headers.authorization).toBe(`Bearer ${guestToken}`);
+    expect(JSON.parse(s.calls[2].body ?? '')).toEqual({ email: 'Ann@Example.com', code: '123456' });
+    expect(s.calls[2].headers.authorization).toBe(`Bearer ${guestToken}`);
+    expect(storage.getItem(tokenKey)).toBe(ACCOUNT);
+    expect(storage.getItem(guestKey)).toBeNull(); // the GUID no longer signs anyone in
+    expect(client.players.email()).toBe('ann@example.com');
+
+    await client.players.guest(); // still signed in: no new guest
+    expect(s.calls).toHaveLength(3);
+  });
+
+  it('a new browser signs in with no session at all', async () => {
+    const storage = memoryStorage();
+    const s = server(codeRoutes());
+    const client = connect(s, storage);
+    await client.players.requestEmailCode('ann@example.com');
+    expect(s.calls[0].headers.authorization).toBeUndefined();
+    expect(await client.players.signInWithCode('ann@example.com', '123456')).toBe(true);
+    expect(storage.getItem(tokenKey)).toBe(ACCOUNT);
+    expect(await client.players.resume()).toBe(true);
+  });
+
+  it('a wrong code is false and changes nothing; other failures throw', async () => {
+    const storage = memoryStorage();
+    const s = server(codeRoutes(invalidCode));
+    const client = connect(s, storage);
+    await client.players.guest();
+    const before = storage.getItem(tokenKey);
+
+    expect(await client.players.signInWithCode('ann@example.com', '000000')).toBe(false);
+    expect(storage.getItem(tokenKey)).toBe(before);
+    expect(storage.getItem(guestKey)).toBe(GUID);
+    expect(client.players.email()).toBeUndefined();
+
+    for (const status of [429, 500]) {
+      const failing = connect(server(codeRoutes(() => refused(status))), storage);
+      await expect(failing.players.signInWithCode('ann@example.com', '123456')).rejects.toBeInstanceOf(BackendError);
+      expect(storage.getItem(guestKey)).toBe(GUID);
+    }
+    await expect(
+      connect(server(codeRoutes(() => data(null))), storage).players.signInWithCode('ann@example.com', '123456'),
+    ).rejects.toMatchObject({ kind: 'invalid-response' });
+  });
+
+  it('requestEmailCode passes a refusal on (not an address, asked too often)', async () => {
+    const s = server({
+      'POST /Authentication/emailCode': () => jsonResponse(400, { message: 'Enter a valid email address.', code: 'invalidEmail' }),
+    });
+    await expect(connect(s).players.requestEmailCode('nope')).rejects.toMatchObject({ kind: 'rejected', code: 'invalidEmail' });
+  });
+
+  it('signOut forgets the player; the next guest() is a new guest with no email', async () => {
+    const storage = memoryStorage();
+    const s = server(codeRoutes());
+    const client = connect(s, storage);
+    await client.players.signInWithCode('ann@example.com', '123456');
+
+    client.players.signOut();
+
+    expect(storage.getItem(tokenKey)).toBeNull();
+    expect(storage.getItem(emailKey)).toBeNull();
+    expect(client.players.email()).toBeUndefined();
+    expect(await client.players.resume()).toBe(false);
+    await client.players.guest();
+    expect(s.routes().at(-1)).toBe('POST /Authentication/register');
+    expect(client.players.email()).toBeUndefined();
+  });
+
+  it('an email player whose session ended is not reported as signed in', async () => {
+    const storage = memoryStorage();
+    const client = connect(server(codeRoutes()), storage);
+    await client.players.signInWithCode('ann@example.com', '123456');
+    storage.setItem(tokenKey, makeJwt({ exp: 1 }));
+    const later = connect(server(codeRoutes()), storage); // a later page load
+    expect(later.players.email()).toBeUndefined();
+    expect(await later.players.resume()).toBe(false);
+  });
+});
+
 describe('the first minute of a front end', () => {
   it('guest, new save, run: right requests, right token, inventory updated', async () => {
     const s = server({
