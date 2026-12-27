@@ -68,6 +68,8 @@ export interface StatChange<C extends GameContract> {
   /** Item id of who or what has the stat; `save.player.id` for the player. */
   readonly of: string;
   readonly name: string;
+  /** Set after a defeat: the stat ran out and was set back to `delta`. The entry before it tells what the blow took. */
+  readonly restored?: true;
 }
 
 /**
@@ -451,9 +453,10 @@ export class Save<C extends GameContract> {
           currentTurn: view.currentTurn,
           isEnMv: true,
         });
+        const before = this.player?.stats as { readonly [stat: string]: { readonly value: number } | undefined } | undefined;
         let result: ActionResult<C>;
         try {
-          result = await this.accept(await this.backend.startProcess(request), 1);
+          result = this.toldApart(await this.accept(await this.backend.startProcess(request), 1), before);
         } catch (e) {
           result = await this.refusedOrThrow(e);
         }
@@ -808,6 +811,24 @@ export class Save<C extends GameContract> {
   private story(resourceId: number, name: string): Story<C> {
     const doc = this.places.docs.get(resourceId)?.doc;
     return { key: this.keyOfResource.get(resourceId) as string as StoryKey<C> | undefined, name, ...(doc === undefined ? {} : { doc }) };
+  }
+
+  /**
+   * A defeat's answer nets the blow and the recovery into one gain (6 Health, beaten, woken with 50: "+44").
+   * Tell them apart: the blow took what was left, then the stat was set back.
+   */
+  private toldApart(result: ActionResult<C>, before: { readonly [stat: string]: { readonly value: number } | undefined } | undefined): ActionResult<C> {
+    if (!result.place || !before) return result;
+    const me = this.store.playerCharInvGuid;
+    const stats = result.stats.flatMap((change): StatChange<C>[] => {
+      const had = before[change.stat]?.value;
+      if (change.of !== me || change.delta <= 0 || had === undefined) return [change];
+      return [
+        { ...change, delta: -had },
+        { ...change, delta: had + change.delta, restored: true },
+      ];
+    });
+    return { ...result, stats };
   }
 
   private statChanges(rows: readonly InventoryChange[]): StatChange<C>[] {

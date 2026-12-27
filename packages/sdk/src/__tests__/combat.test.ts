@@ -176,6 +176,23 @@ describe('a fight', () => {
   });
 });
 
+describe('what a defeat says about health', () => {
+  it('tells the blow and the recovery apart instead of one netted gain', async () => {
+    // Seen live: at 6 Health a Maul beat the player, who woke with 50. The answer said only health +44.
+    const beaten = { ...heroRow(50, { parentInvGuid: 'home-guid', status: EntityStatus.Completed }) };
+    beaten.tags = [tag(XP, 0, 60), { ...tag(HEALTH, 50, 100), qtyChg: 44 }];
+    const w = await open([heroRow(6), wisp('w', PLAYER)], () => ({
+      changes: [chg(beaten), chg(wisp('w', PLAYER, 15, { quantity: 0 })), chg(wisp('w', LOC, 15))],
+    }));
+    const [move] = await w.save.foeTurn();
+    expect(move.result.place?.key).toBe('home');
+    expect(move.result.stats.filter(s => s.of === PLAYER).map(s => [s.stat, s.delta, s.restored])).toEqual([
+      ['health', -6, undefined],
+      ['health', 50, true],
+    ]);
+  });
+});
+
 describe('a defeat answered without the new place', () => {
   it('reads the save, so the result and the save know the place', async () => {
     const w = await open([wisp('w', PLAYER)], () => ({
