@@ -23,7 +23,7 @@ The game: a fisher starts at the Dock with 20 coins. There are two places, the D
 - At the Dock: with a net in the bag, `fishingSpot.catchFish` gives 1 fish at once.
   `smokehouse.smokeFish` takes 2 fish and 10 seconds, then the player collects 1 smoked fish.
 - The navigation items `toMarket` and `toDock` lead between the two places. Travel is free and instant.
-- A net also lies on the ground at the Dock. This SDK version cannot pick items up, so only show that it lies there.
+- A net also lies on the ground at the Dock. Give it a Pick up button (`save.pickUp`).
 
 Build one page with: the coin count, the name of the current place, a "go to" button for every entry of `save.navs()`
 that calls `save.travel` with it, the bag, what lies at the place, the shop, a button for every other action in
