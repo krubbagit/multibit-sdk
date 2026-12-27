@@ -54,11 +54,23 @@ export interface ContractAction {
   readonly inputs: readonly ContractInput[];
   readonly outputs: readonly ContractOutput[];
   readonly requires: readonly ContractRequirement[];
+  /** Left out when the action changes no stat. */
+  readonly effects?: readonly ContractEffect[];
   /** Seconds in a real-time game, turns in a turn-based one. 0 finishes at once. */
   readonly duration: number;
   readonly cooldown: number;
   /** True when the finished action waits until the player collects it. */
   readonly needsCollect?: true;
+}
+
+/** A stat the action changes by a fixed amount, such as the damage of a combat move. */
+export interface ContractEffect {
+  /** Key in `stats`. */
+  readonly stat: string;
+  /** Below 0 takes away. */
+  readonly change: number;
+  /** `user`: who does it (the foe, for a foe's move). `target`: what it is done to. */
+  readonly on: 'user' | 'target';
 }
 
 /**

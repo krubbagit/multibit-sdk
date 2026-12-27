@@ -1,8 +1,8 @@
 // One open save, in the terms a front end uses: actions, items and processes by contract key.
 
 import type { ActionKey, GameContract, NavKey, PlaceKey, ResourceKey, StatKey, StoryKey } from './contract/types';
-import { EntityStatus, NULL_GUID, ProcessType, ResourceType, WorkflowType, classifyProcess, newGuid } from './domain';
-import type { GameConfig, GameState, Guid, Inventory, InventoryChange, Process, WorkflowDef } from './domain';
+import { EntityStatus, NULL_GUID, ProcessType, ResourceType, SpecType, WorkflowType, classifyProcess, newGuid } from './domain';
+import type { GameConfig, GameState, Guid, Inventory, InventoryChange, Process, ResourceTagDef, WorkflowDef } from './domain';
 import { BackendError } from './errors';
 import { Places, type PlaceLoading } from './places';
 import type { GameBackend } from './port';
@@ -12,7 +12,7 @@ import { capableGear, clampQuantity, requiredCapability } from './rules/eligibil
 import { buyList, sellList } from './rules/lists';
 import { completionRequest, effectiveTotals, processProgress, requiresUnpack, workflowOf } from './rules/process-timing';
 import { requirementLines } from './rules/requirement-message';
-import { missingRequirements } from './rules/requirements';
+import { effectiveTags, missingRequirements } from './rules/requirements';
 import { scopeOf } from './rules/view';
 import { buildStartRequest } from './start-request';
 import { SaveStore, collectChanges, placeAfter } from './state/store';
@@ -36,6 +36,10 @@ export interface Item<C extends GameContract> {
   readonly canDrop?: true;
   /** For an `<img>`. The image host sends no CORS headers, so a canvas that draws it cannot be read back. */
   readonly imageUrl?: string;
+  /** Finished: a quest stage that was turned in, or a foe that was beaten. */
+  readonly done?: true;
+  /** Its own numbers, by stat key, such as a foe's health. Not set when it has none. */
+  readonly stats?: { readonly [S in StatKey<C>]?: { readonly value: number; readonly max: number } };
 }
 
 export interface SaveInventory<C extends GameContract> {
@@ -51,13 +55,24 @@ export interface Change<C extends GameContract> {
   readonly key: ResourceKey<C> | undefined;
   readonly name: string;
   readonly delta: number;
+  /** Set when it came to or left the current place, not the bag. Pick it up with `save.pickUp`, if it can be. */
+  readonly at?: 'place';
   /** Set when the item reached a new level. */
   readonly leveledUpTo?: number;
 }
 
+/** A stat that went up or down, on the player or on something else, such as a foe that was hit. */
+export interface StatChange<C extends GameContract> {
+  readonly stat: StatKey<C>;
+  readonly delta: number;
+  /** Item id of who or what has the stat; `save.player.id` for the player. */
+  readonly of: string;
+  readonly name: string;
+}
+
 /**
  * Why an action did not happen. SDK checks give `in_progress`, `target_missing`, `cooldown`,
- * `missing_requirement` and `missing_gear`; a refusal by the server gives its own code (`SaveBusy`,
+ * `missing_requirement`, `missing_gear`, `no_foe`, `in_fight`, `already_done` and `automatic`; a refusal by the server gives its own code (`SaveBusy`,
  * `SlotFull`, `quantity_out_of_range`, ...) or `rejected`.
  */
 export interface Reason {
@@ -102,6 +117,10 @@ export interface ActionResult<C extends GameContract> {
   /** `awarded`: finished, `changes` are in the inventory. `active`: running, see `save.processes`. `failed`: see `reason`. */
   readonly status: 'awarded' | 'active' | 'failed';
   readonly changes: readonly Change<C>[];
+  /** Stats this changed: damage, healing, experience. */
+  readonly stats: readonly StatChange<C>[];
+  /** What this finished: quest stages and achievements, also those the game completes by itself, and beaten foes. */
+  readonly finished: readonly Pick<Item<C>, 'key' | 'name' | 'level'>[];
   /** How many times it ran. Can be lower than asked: never more than the target stack holds. */
   readonly quantity: number;
   /** Set when this took the player somewhere else. */
@@ -112,6 +131,15 @@ export interface ActionResult<C extends GameContract> {
   readonly reason?: Reason;
   /** A note from the game for the player, on success. */
   readonly message?: string;
+}
+
+/** One foe's move in `save.foeTurn()`. */
+export interface FoeMove<C extends GameContract> {
+  readonly foe: Item<C>;
+  readonly action: ActionKey<C> | undefined;
+  /** What the move is called, such as "Bite". */
+  readonly name: string;
+  readonly result: ActionResult<C>;
 }
 
 export interface RunningProcess<C extends GameContract> {
@@ -153,7 +181,7 @@ export interface Nav<C extends GameContract> {
 export interface RunOptions {
   /** Default 1. */
   quantity?: number;
-  /** Item id to act on, when more than one qualifies. The first one is used otherwise. */
+  /** Item id to act on, when more than one qualifies. The first one is used otherwise. For a combat move: the foe. */
   target?: string;
 }
 
@@ -166,10 +194,12 @@ interface Ready {
 /** Types that can start with no item to act on: what they make, or teach, is not there yet. */
 const TARGETLESS: readonly WorkflowType[] = [
   WorkflowType.Build,
-  WorkflowType.Craft,
   WorkflowType.Learn,
   WorkflowType.Research,
 ];
+
+/** The experience tag; the game levels a row up by itself when it is full. */
+const XP_TAG = 23;
 
 const RETRY_MS = 1000;
 const MAX_RETRY_MS = 30_000;
@@ -227,6 +257,20 @@ export class Save<C extends GameContract> {
   /** The place the player is at. */
   get place(): Place<C> | undefined {
     return this.placeOf(this.store.locationInvGuid);
+  }
+
+  /** The player's character: its level and all its stats with their maximum. */
+  get player(): Item<C> | undefined {
+    const row = this.store.row(this.store.playerCharInvGuid);
+    return row && this.item(row, 'player');
+  }
+
+  /**
+   * The foes the player is fighting now; empty when there is no fight. A fight starts with an `Attack` action, or by
+   * itself on arrival. Then `run` one of the player's `CombatMove` actions and call `foeTurn()`, in turns.
+   */
+  foes(): Item<C>[] {
+    return this.fighting().map(i => this.item(i, 'player'));
   }
 
   /** The stories that play on arrival at the current place, in order. Empty when they could not be read. */
@@ -379,6 +423,48 @@ export class Save<C extends GameContract> {
     }
   }
 
+  /**
+   * Each foe in the fight makes one of its moves, picked at random, against the player. The server does not do this by
+   * itself. A move that beats the player has `place` in its result, and the fight is over.
+   */
+  async foeTurn(): Promise<FoeMove<C>[]> {
+    await this.ready();
+    const lock = 'foeTurn';
+    if (this.starting.has(lock)) return [];
+    this.starting.add(lock);
+    try {
+      const moves: FoeMove<C>[] = [];
+      for (const { inventoryGuid } of this.fighting()) {
+        const row = this.fighting().find(i => i.inventoryGuid === inventoryGuid); // gone when the player was beaten
+        const known = row ? (this.store.index.level(row.resourceLevelId)?.workflows ?? []) : [];
+        const options = known.filter(w => w.workflowType === WorkflowType.CombatMove && w.status === EntityStatus.Active);
+        const workflow = options[Math.floor(Math.random() * options.length)];
+        if (!row || !workflow) continue;
+        const foe = this.item(row, 'player');
+        const { view } = this.store;
+        const request = buildStartRequest({
+          workflow,
+          target: this.store.row(view.playerCharInvGuid),
+          quantity: 1,
+          playerInvGuid: inventoryGuid,
+          locationInvGuid: view.locationInvGuid,
+          currentTurn: view.currentTurn,
+          isEnMv: true,
+        });
+        let result: ActionResult<C>;
+        try {
+          result = await this.accept(await this.backend.startProcess(request), 1);
+        } catch (e) {
+          result = await this.refusedOrThrow(e);
+        }
+        moves.push({ foe, action: this.keyOfWorkflow.get(workflow.workflowGuid), name: workflow.name, result });
+      }
+      return moves;
+    } finally {
+      this.starting.delete(lock);
+    }
+  }
+
   /** Finishes a process whose time is up. Before that it changes nothing and answers `active`. */
   collect(processId: string): Promise<ActionResult<C>> {
     const running = this.collecting.get(processId);
@@ -453,6 +539,8 @@ export class Save<C extends GameContract> {
     const { index, view } = this.store;
     const candidates = this.targets(workflow);
     const target = targetId === undefined ? candidates[0] : candidates.find(i => i.inventoryGuid === targetId);
+    const blocked = this.blocked(workflow, target);
+    if (blocked) return blocked;
     if (!target && (targetId !== undefined || !TARGETLESS.includes(workflow.workflowType))) {
       const name = index.level(workflow.resourceLevelId)?.name ?? 'The item';
       return { code: 'target_missing', message: `${name} is not here.` };
@@ -478,7 +566,9 @@ export class Save<C extends GameContract> {
 
     const missing = missingRequirements(workflow, index, view);
     if (missing.length > 0) {
-      return { code: 'missing_requirement', message: `You need: ${requirementLines(missing, index).join(', ')}.` };
+      const [without, needed] = [true, false].map(not => requirementLines(missing, index).filter(l => l.startsWith('Must not') === not));
+      const message = [...(needed.length > 0 ? [`You need: ${needed.join(', ')}.`] : []), ...without.map(l => `${l}.`)].join(' ');
+      return { code: 'missing_requirement', message };
     }
 
     let inputs: Inventory[] | undefined;
@@ -491,17 +581,62 @@ export class Save<C extends GameContract> {
     return { workflow, target, inputs };
   }
 
+  private fighting(): Inventory[] {
+    return this.store.rows(
+      i => i.parentInvGuid === this.store.playerCharInvGuid && i.rscType === ResourceType.Enemy && i.status !== EntityStatus.Completed,
+    );
+  }
+
+  /** Starts the built-in client never offers. The server would take most of them. */
+  private blocked(workflow: WorkflowDef, target: Inventory | undefined): Reason | undefined {
+    const { index, playerCharInvGuid } = this.store;
+    switch (workflow.workflowType) {
+      case WorkflowType.CombatMove:
+        return this.fighting().length > 0 ? undefined : { code: 'no_foe', message: 'There is nobody to fight.' };
+      case WorkflowType.Attack:
+        return this.fighting().length > 0 ? { code: 'in_fight', message: 'Finish the fight you are in first.' } : undefined;
+      case WorkflowType.Learn:
+      case WorkflowType.Research: {
+        const wanted = index.level(workflow.resourceLevelId);
+        const has = this.store.rows(i => {
+          const level = index.level(i.resourceLevelId);
+          return i.parentInvGuid === playerCharInvGuid && !!wanted && level?.resourceId === wanted.resourceId && level.level >= wanted.level;
+        });
+        return has.length > 0 ? { code: 'already_done', message: `You already have ${this.nameOf(has[0])}.` } : undefined;
+      }
+      case WorkflowType.Upgrade: {
+        const xp = target && effectiveTags(target, index).find(t => t.tagId === XP_TAG);
+        const paid = workflow.specs.some(s => s.specType === SpecType.InputResource && s.isConsumed);
+        if (!target || !xp || paid || xp.max <= 0 || xp.value >= xp.max) return undefined;
+        return { code: 'automatic', message: `${this.nameOf(target)} levels up by itself with enough experience.` };
+      }
+      default:
+        return undefined;
+    }
+  }
+
   /** Rows the action can be used on: what is here first, then what the player carries. */
   private targets(workflow: WorkflowDef): Inventory[] {
     const { index, view } = this.store;
     const ofLevel = (i: Inventory): boolean => i.resourceLevelId === workflow.resourceLevelId;
     // A build makes a new thing. The server takes no target for it, even when one already stands here.
     if (workflow.workflowType === WorkflowType.Build) return [];
+    if (workflow.workflowType === WorkflowType.CombatMove) {
+      // The move belongs to the player's character or to gear in the bag; what it is used on is a foe.
+      const { playerCharInvGuid } = view;
+      const mine = this.store.rows(
+        i => ofLevel(i) && i.rscType !== ResourceType.Enemy && (i.inventoryGuid === playerCharInvGuid || i.parentInvGuid === playerCharInvGuid),
+      );
+      return mine.length > 0 ? this.fighting() : [];
+    }
     if (workflow.workflowType === WorkflowType.Buy) return buyList(view, index).filter(ofLevel);
     if (workflow.workflowType === WorkflowType.Sell) return sellList(view, index).filter(ofLevel);
     const order = { location: 0, player: 1, global: 2 };
     const rank = (i: Inventory): number => order[scopeOf(i.parentInvGuid, view.playerCharInvGuid)];
-    return this.store.rows(i => ofLevel(i) && !i.inShop).sort((a, b) => rank(a) - rank(b));
+    // A turned-in quest and a beaten foe stay as rows. They are over.
+    const once = workflow.workflowType === WorkflowType.Complete || workflow.workflowType === WorkflowType.Attack;
+    const over = (i: Inventory): boolean => once && i.status === EntityStatus.Completed;
+    return this.store.rows(i => ofLevel(i) && !i.inShop && !over(i)).sort((a, b) => rank(a) - rank(b));
   }
 
   private async collectOnce(processId: Guid): Promise<ActionResult<C>> {
@@ -537,15 +672,16 @@ export class Save<C extends GameContract> {
   /** Applies an answer to a start or a collect. */
   private async accept(p: Process, quantity: number): Promise<ActionResult<C>> {
     const place = this.store.locationInvGuid;
+    const rows = collectChanges(p, this.store.held);
     this.store.apply(p, this.backend.clock.now());
     await this.followPlayer(place);
     // The engine answers a start it could not pay for with Awarded, quantity 0 and no changes (a Produce whose inputs
     // another tab spent). The local check let it through, so what this page knows is out of date: read it again.
-    if (p.status === EntityStatus.Awarded && p.quantity === 0 && collectChanges(p).length === 0) {
+    if (p.status === EntityStatus.Awarded && p.quantity === 0 && rows.length === 0) {
       this.stale = true;
       return failed({ code: 'nothing_done', message: p.infoMsg ?? p.warnMsg ?? 'Nothing happened.' });
     }
-    return this.result(p, quantity, this.arrival(p, place));
+    return this.result(p, quantity, this.arrival(p, place), rows);
   }
 
   private results(processes: readonly Process[], before: Guid | undefined): ActionResult<C>[] {
@@ -570,9 +706,12 @@ export class Save<C extends GameContract> {
 
   /** After travel, reads the new place. The move itself has happened, so a failed read is retried later. */
   private async followPlayer(before: Guid | undefined): Promise<void> {
-    if (this.store.locationInvGuid === before) return;
+    const now = this.store.locationInvGuid;
+    if (now === before) return;
     try {
-      await this.loadPlace();
+      // The answer to a trip has the new place in it. The answer to a defeat does not, so read the save.
+      if (now && !this.store.row(now)) await this.reload();
+      else await this.loadPlace();
       this.prefetch();
     } catch {
       this.stale = true;
@@ -601,7 +740,10 @@ export class Save<C extends GameContract> {
     if (!this.isOpen(this)) {
       throw new BackendError('precondition', 'Another save was opened after this one. Use that one, or load this one again.');
     }
-    if (!this.stale) return;
+    if (this.stale) await this.reload();
+  }
+
+  private async reload(): Promise<void> {
     const state = await this.backend.loadGame(this.id);
     this.store.reset(state, this.backend.clock.now());
     await this.loadPlace();
@@ -637,24 +779,23 @@ export class Save<C extends GameContract> {
     };
   }
 
-  private result(p: Process, quantity: number, arrived?: Guid): ActionResult<C> {
+  private result(p: Process, quantity: number, arrived?: Guid, all = collectChanges(p)): ActionResult<C> {
     const outcome = classifyProcess(p);
     const base = { quantity, processId: p.processGuid };
     if (outcome.kind === 'failed') {
-      return { ...base, status: 'failed', changes: [], stories: [], reason: { code: 'rejected', message: outcome.message } };
+      return { ...base, status: 'failed', ...nothing, reason: { code: 'rejected', message: outcome.message } };
     }
     // The place counts its visits, which is nothing the player got.
-    const rows = collectChanges(p).filter(row => row.inventoryGuid !== arrived);
-    const changes = this.changes(rows);
-    const stories = this.storiesGot(rows);
+    const rows = all.filter(row => row.inventoryGuid !== arrived);
+    const got = { changes: this.changes(rows), stories: this.storiesGot(rows), stats: this.statChanges(rows), finished: this.finished(rows) };
     const place = this.placeOf(arrived);
     const message = p.warnMsg ?? p.infoMsg;
     if (p.status === EntityStatus.Cancelled) {
-      return { ...base, status: 'failed', changes, stories, reason: { code: 'cancelled', message: message ?? 'The action was cancelled.' } };
+      return { ...base, status: 'failed', ...got, reason: { code: 'cancelled', message: message ?? 'The action was cancelled.' } };
     }
     // Reactivated and Paused both mean a round was paid; the first is already running again.
     const running = p.status === EntityStatus.Active || p.status === EntityStatus.Completed;
-    return { ...base, status: running ? 'active' : 'awarded', changes, stories, ...(place ? { place } : {}), ...(message ? { message } : {}) };
+    return { ...base, status: running ? 'active' : 'awarded', ...got, ...(place ? { place } : {}), ...(message ? { message } : {}) };
   }
 
   private storiesGot(rows: readonly InventoryChange[]): Story<C>[] {
@@ -669,13 +810,35 @@ export class Save<C extends GameContract> {
     return { key: this.keyOfResource.get(resourceId) as string as StoryKey<C> | undefined, name, ...(doc === undefined ? {} : { doc }) };
   }
 
-  /** One entry per resource: an answer can touch several stacks of the same thing. */
+  private statChanges(rows: readonly InventoryChange[]): StatChange<C>[] {
+    return rows.flatMap(row =>
+      row.tags.flatMap(tag => {
+        const stat = this.statOf(tag);
+        return stat && tag.qtyChg ? [{ stat, delta: tag.qtyChg, of: row.inventoryGuid, name: this.nameOf(row) }] : [];
+      }),
+    );
+  }
+
+  private finished(rows: readonly InventoryChange[]): Pick<Item<C>, 'key' | 'name' | 'level'>[] {
+    const over = new Map(
+      rows
+        .filter(row => row.status === EntityStatus.Completed && FINISHABLE.includes(row.rscType))
+        .map(row => [row.inventoryGuid, { key: this.keyOfLevel.get(row.resourceLevelId), name: this.nameOf(row), level: this.levelOf(row) }]),
+    );
+    return [...over.values()];
+  }
+
+  /** One entry per resource, bag and place apart: an answer can touch several stacks of the same thing. */
   private changes(rows: readonly InventoryChange[]): Change<C>[] {
-    const merged = new Map<number, { key: ResourceKey<C> | undefined; name: string; delta: number; leveledUpTo?: number }>();
+    const { playerCharInvGuid, locationInvGuid } = this.store;
+    const merged = new Map<string, { key: ResourceKey<C> | undefined; name: string; delta: number; at?: 'place'; leveledUpTo?: number }>();
     for (const row of rows) {
       if (row.inShop || (!row.qtyChg && !row.leveledUpTo)) continue; // a shop's stock is not the player's
-      const id = row.rscId || row.resourceLevelId;
-      const entry = merged.get(id) ?? { key: this.keyOfLevel.get(row.resourceLevelId), name: this.nameOf(row), delta: 0 };
+      if (row.status === EntityStatus.Draft) continue; // a building site; the finished building is reported when it stands
+      const here = row.parentInvGuid !== undefined && row.parentInvGuid === locationInvGuid && row.inventoryGuid !== playerCharInvGuid;
+      const id = `${row.rscId || row.resourceLevelId}${here ? '@' : ''}`;
+      const at = here ? { at: 'place' as const } : {};
+      const entry = merged.get(id) ?? { key: this.keyOfLevel.get(row.resourceLevelId), name: this.nameOf(row), delta: 0, ...at };
       entry.delta += row.qtyChg ?? 0;
       if (row.leveledUpTo) entry.leveledUpTo = row.leveledUpTo;
       merged.set(id, entry);
@@ -700,11 +863,30 @@ export class Save<C extends GameContract> {
         i => i.parentInvGuid === locationInvGuid && !!locationInvGuid && !i.inShop && i.inventoryGuid !== playerCharInvGuid,
       );
     }
-    return rows.map(i => {
-      const level = index.level(i.resourceLevelId)?.level ?? i.lvl;
-      const move = where === 'place' ? { canPickUp: true as const } : { canDrop: true as const };
-      return { id: i.inventoryGuid, level, where, ...this.look(i), ...(where !== 'shop' && this.movable(i, where) ? move : {}) };
+    return rows.map(i => this.item(i, where));
+  }
+
+  private item(i: Inventory, where: Where): Item<C> {
+    const move = where === 'place' ? { canPickUp: true as const } : { canDrop: true as const };
+    const tags = i.tags.flatMap(t => {
+      const stat = this.statOf(t);
+      return stat ? [[stat, { value: t.value, max: t.max }] as const] : [];
     });
+    return {
+      id: i.inventoryGuid,
+      level: this.levelOf(i),
+      where,
+      ...this.look(i),
+      ...(where !== 'shop' && this.movable(i, where) ? move : {}),
+      ...(i.status === EntityStatus.Completed && FINISHABLE.includes(i.rscType) ? { done: true as const } : {}),
+      ...(tags.length > 0 ? { stats: Object.fromEntries(tags) as Item<C>['stats'] } : {}),
+    };
+  }
+
+  private readonly levelOf = (i: Inventory): number => this.store.index.level(i.resourceLevelId)?.level ?? i.lvl;
+
+  private statOf(tag: ResourceTagDef): StatKey<C> | undefined {
+    return (Object.keys(this.contract.stats) as StatKey<C>[]).find(key => this.contract.stats[key].tagId === tag.tagId);
   }
 
   /** The game marks what the player may carry (`canTx`) and what must stay in the bag (`noDrop`). */
@@ -804,6 +986,11 @@ const amount = (i: { quantity: number }): number => (i.quantity < 0 ? Infinity :
 const isThere = (i: Inventory): boolean =>
   i.quantity !== 0 && !i.inShop && i.status !== EntityStatus.Deleted && i.status !== EntityStatus.Draft;
 
+/** What can be finished and stays in the save as a row. */
+const FINISHABLE: readonly ResourceType[] = [ResourceType.Quest, ResourceType.Achievement, ResourceType.Enemy];
+
+const nothing = { changes: [], stories: [], stats: [], finished: [] };
+
 function failed<C extends GameContract>(reason: Reason): ActionResult<C> {
-  return { status: 'failed', changes: [], stories: [], quantity: 0, reason };
+  return { status: 'failed', ...nothing, quantity: 0, reason };
 }

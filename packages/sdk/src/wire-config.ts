@@ -64,6 +64,7 @@ export function mapResourceTag(w: Wire): ResourceTagDef {
     max: num(w.max),
     name: optStr(w.name),
     group: optStr(w.group),
+    qtyChg: num(w.qtyChg) || undefined,
   });
 }
 

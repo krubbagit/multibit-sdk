@@ -121,6 +121,8 @@ setInterval(() => {
 | `save.pickUp(item)` / `save.drop(item)` | Takes something lying at the place into the bag, or leaves something from the bag there. Items that allow it have `canPickUp` / `canDrop` in `inventory.list`. `{ quantity }` moves part of a stack. |
 | `save.collect(processId)` | Finishes an action whose time is up. |
 | `save.endTurn()` | Ends the turn in a turn-based game. |
+| `save.player` | The player's character: `level` and `stats` (`{ health: { value, max } }`). |
+| `save.foes()` / `save.foeTurn()` | The foes the player is fighting, and their turn. See Fights. |
 | `save.available()` | The actions that would start now, and how many at most. |
 | `save.processes` | What is running, with `progress`, `remaining`, `due` and `needsCollect`. |
 | `save.inventory` | `count(resource)`, `list('player' \| 'place' \| 'shop')`, `stat(name)`. |
@@ -139,6 +141,26 @@ Good to know:
 - A result with `reason.code` `nothing_done` means the server did nothing because the page was out of date (the player
   spent in another tab). The save is read again before the next call; `save.catchUp()` does it at once.
 - An input marked `at: 'place'` in the contract must lie at the place; what the player carries does not count.
+
+## Fights
+
+1. Start one with an `Attack` action on a foe that stands at the place. Some foes attack by themselves on arrival, so
+   look at `save.foes()` after every call.
+2. While `save.foes()` is not empty, offer the actions of type `CombatMove` from `save.available()`. Run one with
+   `{ target: foe.id }`; without a target it hits the first foe.
+3. If a foe is left, call `await save.foeTurn()`: each foe makes one random move. The server does not do this by itself.
+4. The fight is over when `save.foes()` is empty. A foe's move whose `result.place` is set has beaten the player, who
+   now stands at that place.
+
+`result.stats` has the damage, healing and experience, with `of` (`save.player.id` or the foe's id). The contract says
+what a move does in `effects`. A level-up brings new combat moves, so read `save.available()` again each round.
+
+## Quests
+
+A quest is an item in the bag: `name` is the current stage and `level` its number. Its `Complete` action is in
+`save.available()` when it can be turned in, which can need a character at the place (`requires` with `at: 'place'`).
+A stage that is turned in stays in the list with `done: true`, and the next one comes as a new item. `result.finished`
+names the quest stages, achievements and foes that a call finished. An achievement is reported only there.
 
 ## Travel
 

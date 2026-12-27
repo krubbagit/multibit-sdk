@@ -18,7 +18,8 @@ your-game/
 Decide what the server should own: what the player earns, what things cost, what an upgrade gives. Build that as a
 MultiBit game (in the editor, or by asking an AI that has the MultiBit tools). Keep to what this SDK version can do:
 
-- Actions on things that stand at a place or sit in the bag: buy, sell, produce, harvest, craft, build, upgrade.
+- Actions on things that stand at a place or sit in the bag: buy, sell, produce, harvest, craft, build, upgrade, research, open.
+- Fights and quests (see the README, "Fights" and "Quests").
 - Timed actions, turns (`save.endTurn()`), and travel with navigation items.
 - Picking up what lies at a place and dropping it again (`save.pickUp`, `save.drop`).
 - Not yet: travel by clicking a map, playing a story, equipping gear.

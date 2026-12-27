@@ -55,6 +55,8 @@ export interface ResourceTagDef {
   max: number;
   name?: string;
   group?: string;
+  /** On a response row only: how much this answer changed `value`. Absent when it did not. */
+  qtyChg?: number;
 }
 
 export interface WorkflowSpecDef {

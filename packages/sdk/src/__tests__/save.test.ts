@@ -327,8 +327,10 @@ describe('run', () => {
     const w = world();
     const save = await w.saves.new();
     const there = 'overlook-guid';
+    // As the server answers a trip: the place's own row (it counts the visit), then the player's.
+    const arrived = inv({ inventoryGuid: there, resourceLevelId: L579.startLocation, rscType: ResourceType.Location });
     w.backend.handlers.startProcess = async req =>
-      proc({ processGuid: req.processGuid, changes: [change(w.row(L579.frono), { parentInvGuid: there })] });
+      proc({ processGuid: req.processGuid, changes: [change(arrived, { qtyChg: 1 }), change(w.row(L579.frono), { parentInvGuid: there })] });
     w.backend.handlers.inventoryForLocation = async () => [inv({ resourceLevelId: L579.stone, parentInvGuid: there })];
     await save.run('toOverlook.travel');
     expect(argsOf(w.backend, 'inventoryForLocation')).toEqual([there]);

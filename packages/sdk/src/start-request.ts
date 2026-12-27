@@ -14,6 +14,8 @@ export interface StartRequestInput {
   locationInvGuid: Guid | undefined;
   /** Specific gear to use, e.g. the axe for a Harvest. */
   inputs?: readonly Inventory[];
+  /** A foe's move in a fight: `playerInvGuid` is then the foe and `target` the player. */
+  isEnMv?: boolean;
   /** The current turn, sent as the `startTurn` display hint. */
   currentTurn?: number;
 }
@@ -37,6 +39,7 @@ export function buildStartRequest(input: StartRequestInput, processGuid: Guid = 
     totalTurns: input.workflow.durationTurns,
     startTurn: input.currentTurn ?? 0,
   };
+  if (input.isEnMv) req.isEnMv = true;
   if (input.inputs && input.inputs.length > 0) req.inputs = input.inputs.map(i => ({ ...i }));
   return req;
 }

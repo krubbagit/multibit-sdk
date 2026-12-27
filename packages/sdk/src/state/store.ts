@@ -8,14 +8,37 @@ import type { InventoryView } from '../rules/view';
 import { applyChanges, compareInventory, modelFromState, replaceLocation, type InventoryModel } from './inventory-model';
 import { applyProcess } from './process-model';
 
-/** Every inventory change in a response, including those of system-triggered child processes. */
-export function collectChanges(p: Process): InventoryChange[] {
-  return [...p.changes, ...p.modifiedProcesses.flatMap(collectChanges)];
+/**
+ * Every inventory change in a response, each row once. The server copies the rows of a process it triggered onto the
+ * process that set it off: whole when that one had not touched the row, else the new quantity but not the amount. So
+ * the outer row wins (the inner one can be an older picture of it) and only a missing amount is added.
+ * `held` gives the quantity a row had before, where known; it settles what the two rows alone cannot.
+ */
+export function collectChanges(p: Process, held: (guid: Guid) => number | undefined = () => undefined): InventoryChange[] {
+  const inner = p.modifiedProcesses.filter(m => m.status !== EntityStatus.Failed).flatMap(m => collectChanges(m, held));
+  const outer = new Set(p.changes.map(c => c.inventoryGuid));
+  const rows = p.changes.map(row => {
+    const before = held(row.inventoryGuid);
+    let qtyChg = row.qtyChg ?? 0;
+    for (const again of inner) {
+      if (again.inventoryGuid !== row.inventoryGuid || again.parentInvGuid !== row.parentInvGuid || !again.qtyChg) continue;
+      const copied = again.qtyChg === row.qtyChg && again.quantity === row.quantity;
+      if (!copied || (before !== undefined && row.quantity - before === qtyChg + again.qtyChg)) qtyChg += again.qtyChg;
+    }
+    // A level-up is reported as one more of the thing. It is the same one.
+    if (row.leveledUpTo && before !== undefined && before >= 0) qtyChg = row.quantity - before;
+    // Clearing something away can be reported twice over. It never costs more than there was.
+    if (before !== undefined && before >= 0 && qtyChg < -before) qtyChg = -before;
+    return qtyChg === (row.qtyChg ?? 0) ? row : { ...row, qtyChg };
+  });
+  return [...rows, ...inner.filter(row => !outer.has(row.inventoryGuid))];
 }
 
 /** The place these changes leave the player at, when they touch the player's row at all. */
 export function placeAfter(changes: readonly InventoryChange[], playerCharInvGuid: Guid): Guid | undefined {
-  return changes.find(c => c.inventoryGuid === playerCharInvGuid && c.parentInvGuid !== undefined)?.parentInvGuid;
+  // A defeat lists the player twice: leaving the old place with quantity 0, then at the new one.
+  const rows = changes.filter(c => c.inventoryGuid === playerCharInvGuid && c.parentInvGuid !== undefined);
+  return rows[rows.length - 1]?.parentInvGuid;
 }
 
 export class SaveStore {
@@ -58,6 +81,9 @@ export class SaveStore {
   row(inventoryGuid: Guid): Inventory | undefined {
     return this.model.byGuid.get(inventoryGuid);
   }
+
+  /** The quantity a row has, for `collectChanges`. Read it before `apply`. */
+  readonly held = (guid: Guid): number | undefined => this.row(guid)?.quantity;
 
   /** Rows that match, in the server's order; not used-up ones, nor (Draft) buildings still under construction. */
   rows(where: (i: Inventory) => boolean): Inventory[] {

@@ -13,6 +13,7 @@ import { isWire, list, optStr, type Wire } from '../wire-util';
 import { camelKey, uniqueKeys } from './keys';
 import type {
   ContractAction,
+  ContractEffect,
   ContractInput,
   ContractNav,
   ContractOutput,
@@ -92,6 +93,15 @@ export function generateContract(raw: unknown, scenes: readonly unknown[] = []):
   const nextResource = uniqueKeys();
   const ordered = config.resources.filter(r => activeResources.has(r.resourceId)).sort((a, b) => a.resourceId - b.resourceId);
 
+  const player = config.resources.flatMap(r => r.levels).find(l => l.resourceLevelId === config.playerRscLvlId);
+  const nextStat = uniqueKeys();
+  for (const tag of [...(player?.tags ?? [])].sort((a, b) => (a.tagId ?? 0) - (b.tagId ?? 0))) {
+    if (tag.tagId === undefined || tag.group === 'system') continue;
+    stats[nextStat(camelKey(tag.name ?? '') || `stat${tag.tagId}`)] = { tagId: tag.tagId, max: tag.max };
+  }
+
+  const statOf = new Map(Object.entries(stats).map(([key, stat]) => [stat.tagId, key]));
+
   // Keys first: an action may name a resource that comes later.
   for (const r of ordered) {
     const levels = r.levels.filter(l => activeLevels.has(l.resourceLevelId));
@@ -123,12 +133,17 @@ export function generateContract(raw: unknown, scenes: readonly unknown[] = []):
     const inputs: ContractInput[] = [];
     const outputs: ContractOutput[] = [];
     const requires: ContractRequirement[] = [];
+    const effects: ContractEffect[] = [];
     const op = (s: WorkflowSpecDef): string => s.tagOperator?.trim() || '>=';
     for (const s of wf.specs) {
       const item = resourceOf(s);
       if (s.specType === SpecType.ReqGearAttr || s.specType === SpecType.ReqCharAttr) {
         const kind = s.specType === SpecType.ReqGearAttr ? 'gear' : 'character';
         requires.push({ kind, tag: s.tagName ?? String(s.tagId), op: op(s), quantity: s.quantity });
+      } else if (s.specType === SpecType.ModCharAttr || s.specType === SpecType.ModTargetAttr) {
+        const stat = statOf.get(s.tagId ?? -1);
+        const sign = { '+': 1, '-': -1 }[s.tagOperator?.trim() ?? ''];
+        if (stat && sign) effects.push({ stat, change: sign * s.quantity, on: s.specType === SpecType.ModCharAttr ? 'user' : 'target' });
       } else if (!item) {
         continue; // names something deleted, or a kind the contract does not describe
       } else if (s.specType === SpecType.InputResource && s.isConsumed) {
@@ -163,6 +178,7 @@ export function generateContract(raw: unknown, scenes: readonly unknown[] = []):
       inputs,
       outputs,
       requires,
+      ...(effects.length ? { effects } : {}),
       duration: config.isTurnBased ? wf.durationTurns : wf.durationSecs,
       cooldown: wf.cooldown,
       ...(wf.autoAward ? {} : { needsCollect: true as const }),
@@ -209,13 +225,6 @@ export function generateContract(raw: unknown, scenes: readonly unknown[] = []):
     const here = new Set(list(scene.items).filter(isWire).map(i => i.resourceId));
     const found = Object.keys(navs).filter(k => here.has(resources[navs[k].resource].id) || places[key].navs?.includes(k));
     places[key] = { ...places[key], navs: found };
-  }
-
-  const player = config.resources.flatMap(r => r.levels).find(l => l.resourceLevelId === config.playerRscLvlId);
-  const nextStat = uniqueKeys();
-  for (const tag of [...(player?.tags ?? [])].sort((a, b) => (a.tagId ?? 0) - (b.tagId ?? 0))) {
-    if (tag.tagId === undefined || tag.group === 'system') continue;
-    stats[nextStat(camelKey(tag.name ?? '') || `stat${tag.tagId}`)] = { tagId: tag.tagId, max: tag.max };
   }
 
   const body = {

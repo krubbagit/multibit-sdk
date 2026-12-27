@@ -8,6 +8,7 @@ export type {
   ActionResult,
   AvailableAction,
   Change,
+  FoeMove,
   Item,
   Nav,
   Place,
@@ -18,6 +19,7 @@ export type {
   RunOptions,
   Save,
   SaveInventory,
+  StatChange,
   Story,
   Where,
 } from './save';
