@@ -38,6 +38,7 @@ Browsers may call the API from `http://localhost:5173` (Vite's default port). An
 allowed on the server first.
 
 Without a build step, load `dist/multibit.global.js` with a `<script>` tag and use `MultiBit.createClient`.
+[docs/static-site-guide.md](../../docs/static-site-guide.md) walks through that for a game made of plain files.
 
 ## A small front end
 
@@ -132,6 +133,10 @@ Good to know:
   `save.processes` is not empty.
 - One save is open at a time. Opening another closes the one before.
 - What an action makes can land at the place instead of in the bag. Show `inventory.list('place')` too.
+- `quantity` is how many of the target: up to the stock of a shop row, 1 for a single building. More is refused with
+  `quantity_out_of_range`. To do one thing many times, call `run` once per time, one after the other.
+- A result with `reason.code` `nothing_done` means the server did nothing because the page was out of date (the player
+  spent in another tab). The save is read again before the next call; `save.catchUp()` does it at once.
 - An input marked `at: 'place'` in the contract must lie at the place; what the player carries does not count.
 
 ## Travel

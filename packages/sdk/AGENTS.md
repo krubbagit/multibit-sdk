@@ -18,7 +18,11 @@ For AI coding agents. The README has the full example and the table of calls.
 - Places load when the player arrives. Leave `places` in `createClient` at its default unless the user wants places read
   ahead; then use `'neighbors'`, and `'all'` only for a small game. `save.peek(place)` can be undefined: handle that.
 - After an arrival, show `save.stories()` (names; there is no player for `doc`). Skip one with `once` that has been shown.
-- Disable buttons while a call is running.
+- Disable buttons while a call is running. For a stream of events, queue them and send one `save.run` at a time;
+  `quantity` cannot batch them (it is capped by what the target holds).
+- After a `failed` result with code `nothing_done`, call `save.catchUp()` and draw: the page's numbers were stale.
+- Show prices and rewards from the contract's `inputs` and `outputs`, not from numbers typed into the code.
+- A game without a bundler: see `docs/static-site-guide.md` in the repository (one script file, a JSON contract).
 - Read `save.inventory.list('place')` as well as the bag: actions can leave things at the place.
 - Not available: travel by map, pickup and drop, playing stories (you get names and raw documents), sounds, e-mail accounts. Do not fake them; tell the user.
 - Develop on `http://localhost:5173`. Other addresses are blocked by the API until the server allows them.

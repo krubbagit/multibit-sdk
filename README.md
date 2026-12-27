@@ -4,6 +4,7 @@ Build your own front end for a MultiBit game. **Preview: anything may change.**
 
 - `packages/sdk`: the SDK, the contract generator and their [README](packages/sdk/README.md)
 - `examples/vanilla`: a front end in one HTML page and one script
+- `docs/static-site-guide.md`: adding MultiBit rules to a game that is plain files, without npm: get the one-file build, make the contract, guest saves, a request queue, refusals
 - `docs/connect-prompt-4612.md`: a prompt that has an AI agent build a front end for Tide Market, a small game made for trying the SDK (`docs/connect-prompt-579.md` is the same for a second game)
 
 ```sh
