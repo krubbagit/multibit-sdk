@@ -112,6 +112,7 @@ setInterval(() => {
 | Call | What it does |
 |---|---|
 | `players.guest()` | Signs this browser's player in; makes one the first time. |
+| `players.requestEmailCode(email)` / `players.signInWithCode(email, code)` | Signs a player in by a code sent to their email. See Players with an email. |
 | `saves.latestOrNew()` | Opens the most recent save, or starts one. Also `saves.new()`, `saves.load(id)`, `saves.reset(id)`. |
 | `save.run(action, { quantity, target })` | Runs an action. Returns `awarded`, `active` (it takes time) or `failed` with a `reason`. |
 | `save.navs()` | The ways out of the current place, each with a `name`, where it leads (`to`, `toName`) and a `reason` when the player cannot use it now. |
@@ -141,6 +142,36 @@ Good to know:
 - A result with `reason.code` `nothing_done` means the server did nothing because the page was out of date (the player
   spent in another tab). The save is read again before the next call; `save.catchUp()` does it at once.
 - An input marked `at: 'place'` in the contract must lie at the place; what the player carries does not count.
+
+## Players with an email
+
+A guest lives in one browser. A player who gives an email can come back from any browser. You draw the form; the
+SDK does the two steps:
+
+```ts
+await client.players.requestEmailCode(email);        // a 6-digit code is sent, if the address can get one
+// ... the player types the code ...
+if (await client.players.signInWithCode(email, code)) {
+  save = await client.saves.latestOrNew();            // the player may have changed: open the save again
+} else {
+  // wrong or expired code: let them try again or ask for a new one
+}
+```
+
+- **The address is new and a guest is playing:** the address is added to that guest, who keeps every save. Call
+  `players.guest()` before asking for the code, or no code is sent.
+- **The address already has a MultiBit account:** that account is signed in. The guest that was playing in this
+  browser, and its saves, are left behind; nothing is merged. Say so in your form before the player confirms.
+- `requestEmailCode` answers the same whether or not a code was sent, so it never tells you whether an address has an
+  account. It throws a `BackendError` (`kind: 'rejected'`, `code: 'invalidEmail'`) only for text that is not an address.
+- A code works for about 15 minutes and for 5 tries. A new request makes the old code useless. Requests are limited
+  per address and per network, so do not send one on every keystroke.
+- `players.email()` is the address this browser is signed in with, or undefined for a guest. `players.signOut()`
+  forgets the player in this browser; for a guest without an email that loses the saves.
+- `players.resume()` works for both kinds of player.
+
+The token of a player with an email is that person's MultiBit session, not only this game's. Keep it where the SDK
+puts it and never send it anywhere else.
 
 ## Fights
 
@@ -222,7 +253,7 @@ A refusal (not enough gold, on cooldown, server says no) is a normal result: `st
 | `kind` | Meaning |
 |---|---|
 | `unreachable` | No answer. The save is read again before its next use, so trying again is safe. |
-| `auth` | Not signed in. Call `players.guest()`. |
+| `auth` | Not signed in. Call `players.guest()`, or ask a player with an email to sign in again. |
 | `rejected` | The server refused something other than an action, such as opening a save. |
 | `not-found` | No such game or save. |
 | `server` | The server failed. |
@@ -231,7 +262,7 @@ A refusal (not enough gold, on cooldown, server says no) is a normal result: `st
 
 ## Not in this version
 
-Travel by clicking a map, equipping gear, playing stories and dialogs (you get their documents), sounds, accounts with an
-email, and live events.
+Travel by clicking a map, equipping gear, playing stories and dialogs (you get their documents), sounds, sign-in with a
+password or a social account, merging a guest's saves into an existing account, and live events.
 
 `@multibit/sdk/rules` exports the pure rule functions behind `run` and `available`, for tools and tests.

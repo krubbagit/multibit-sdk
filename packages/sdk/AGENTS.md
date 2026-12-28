@@ -8,6 +8,10 @@ For AI coding agents. The README has the full example and the table of calls.
   regenerate it with `npx --no-install multibit contract <gameId> --out <file>`. If it warns about places it could not
   read, tell the user; never ask for a token in chat, they can set `MULTIBIT_TOKEN` themselves.
 - Start with `await client.players.guest()` and then `await client.saves.latestOrNew()`.
+- Sign-in by email, only when the user asks for it: draw a form, call `players.requestEmailCode(email)`, then
+  `players.signInWithCode(email, code)` (false means a wrong or expired code), then open the save again. Call
+  `players.guest()` first so a new address keeps the guest's saves. An address that already has an account signs
+  that account in and leaves the guest's saves behind: warn the player. Never store the email or code yourself.
 - `save.run` and `save.collect` return `status: 'failed'` with a `reason` for a refusal. Show
   `reason.message`. They throw a `BackendError` only when the call itself failed.
 - Draw from `save` after every call. It has no events.
@@ -26,5 +30,5 @@ For AI coding agents. The README has the full example and the table of calls.
 - Read `save.inventory.list('place')` as well as the bag: actions can leave things at the place.
 - For each `inventory.list('place')` item with `canPickUp`, draw a Pick up button (`save.pickUp(item)`); `save.drop(item)` for bag items
   with `canDrop`. Many games leave a needed tool lying at the start place: without the button the player can get stuck.
-- Not available: travel by map, equipping gear, playing stories (you get names and raw documents), sounds, e-mail accounts. Do not fake them; tell the user.
+- Not available: travel by map, equipping gear, playing stories (you get names and raw documents), sounds, password or social sign-in. Do not fake them; tell the user.
 - Develop on `http://localhost:5173`. Other addresses are blocked by the API until the server allows them.
