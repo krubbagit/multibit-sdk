@@ -141,6 +141,9 @@ export interface Reason {
   readonly message: string;
 }
 
+/** A spot to put something on. A `Vector3` of Three.js, whose y is the height, is refused: convert it with `fromThree`. */
+type LocalSpot = Spot & { readonly isVector3?: never };
+
 export interface Place<C extends GameContract> {
   /** Which place it is, also when two are the same location. Set for each place of `layout()`; elsewhere when the server told. */
   readonly id?: string;
@@ -473,6 +476,7 @@ export class Save<C extends GameContract> {
   /**
    * Another place: one visited since the save was opened, as the player left it, or one read ahead (see `places` in
    * `createClient`). The current place is as `save` shows it. Undefined when it was not read. Makes no request.
+   * When two places are the same location, it gives the one read first, which need not be the current one: see its `id`.
    */
   peek(place: PlaceKey<C>): PlacePreview<C> | undefined {
     const { shown } = this.store;
@@ -1385,7 +1389,7 @@ export class Save<C extends GameContract> {
    * relative to the place, as `placement` does; `fromThree` of `@multibit/sdk/coords` makes such a spot. Without it the thing
    * lies there without a position. What is dropped at a spot never joins another stack.
    */
-  drop(item: Item<C> | string, { quantity, at }: { quantity?: number; at?: Spot } = {}): Promise<ActionResult<C>> {
+  drop(item: Item<C> | string, { quantity, at }: { quantity?: number; at?: LocalSpot } = {}): Promise<ActionResult<C>> {
     return this.transfer({ kind: 'drop', item: idOf(item), quantity }, at);
   }
 
@@ -1394,7 +1398,7 @@ export class Save<C extends GameContract> {
    * Only in a 3D game, and for what has `canMove`. The result has no `changes`. Safe to call again after an error: it
    * says how it should be, so it cannot happen twice.
    */
-  move(item: Item<C> | string, at: Spot): Promise<ActionResult<C>> {
+  move(item: Item<C> | string, at: LocalSpot): Promise<ActionResult<C>> {
     return this.transfer({ kind: 'move', item: idOf(item) }, at);
   }
 
@@ -1450,7 +1454,7 @@ export class Save<C extends GameContract> {
         this.stale = true;
         return failed(refused);
       },
-      () => this.found(ready),
+      () => this.found(ready, at),
       true,
       shown => predictTransfer(shown, ready, index),
     );
@@ -1458,9 +1462,9 @@ export class Save<C extends GameContract> {
 
   /**
    * The result of a move whose answer was lost, when the save tells that it happened: what was moved is gone, or less. When
-   * it was to stay at the place: it stands where it should.
+   * it was to stay at the place: it stands where it should. `before` is what the move was checked against.
    */
-  private found(ready: ReadyTransfer): ActionResult<C> | undefined {
+  private found(ready: ReadyTransfer, before: Snapshot): ActionResult<C> | undefined {
     const { confirmed } = this.store;
     const { row, request } = ready;
     const { quantity, destParentInvGuid: to } = request;
@@ -1469,8 +1473,8 @@ export class Save<C extends GameContract> {
     const isMissing = !now || now.parentInvGuid !== row.parentInvGuid;
     if (stays ? isMissing || !standsAt(now, request) : !isMissing && now.quantity > row.quantity - quantity) return undefined;
     if (!confirmed.row(row.parentInvGuid ?? '')) return undefined; // somewhere else by now, where it cannot be seen
-    // Others of its kind can be there, and only one of them is where the request says.
-    this.landed(ready, confirmed.items.filter(i => !this.is3d || standsAt(i, request)));
+    // Others of its kind can be there, and only one of them is where the request says. At a point it is always a new one.
+    this.landed(ready, confirmed.items.filter(i => !this.is3d || (standsAt(i, request) && !(request.locX !== undefined && before.held(i.inventoryGuid)))));
     const { playerCharInvGuid: parentInvGuid } = confirmed;
     const changes = stays ? [] : [{ ...row, parentInvGuid, qtyChg: to === parentInvGuid ? quantity : -quantity }];
     return this.result({ ...request, status: EntityStatus.Awarded, changes } as Process, quantity, undefined, changes, ready);

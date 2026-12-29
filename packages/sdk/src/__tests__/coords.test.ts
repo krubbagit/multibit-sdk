@@ -1,6 +1,6 @@
 // The expected values come from the engine's contract (E-8) and from how Three.js turns things, not from the code.
 import { describe, expect, it } from 'vitest';
-import { fromThree, toLocal, toThree, toWorld } from '../coords';
+import { fromThree, toLocal, toThree, toWorld, type Frame } from '../coords';
 
 type Point = { x: number; y: number; z: number };
 
@@ -93,5 +93,22 @@ describe('without a place, a height or a turn', () => {
     }
     for (const spot of [point, { ...point, yaw: undefined }]) expect(toThree(spot, quarter).rotationY).toBeCloseTo(-Math.PI / 2, 12);
     expect(fromThree({ ...point, rotationY: 0 }, quarter).yaw).toBe(-90);
+  });
+});
+
+describe('a place that was looked for and not found', () => {
+  const missing = [quarter].find(() => false);
+
+  it('is refused, not taken for "no place": the thing would end up metres away', () => {
+    // @ts-expect-error: it can be undefined
+    expect(() => toThree({ x: 1, y: 0, z: 2 }, missing)).toThrow('Place not in save.layout(): load the save again.');
+    // @ts-expect-error: it can be undefined
+    expect(() => fromThree({ x: 10, y: 2, z: 21 }, missing)).toThrow('Place not in save.layout(): load the save again.');
+  });
+
+  it('without a second argument both are relative to the place, and a place that may be missing compiles once it is checked', () => {
+    const place = frames.find(f => f.yaw === 90) as Frame | undefined;
+    if (place) expectPoint(fromThree({ x: 10, y: 2, z: 21 }, place), { x: 1, y: 0, z: 2 });
+    expect([toThree({ x: 1, y: 2 }).z, fromThree({ x: 1, y: 3, z: 2 }).y]).toEqual([2, 2]);
   });
 });

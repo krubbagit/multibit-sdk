@@ -392,8 +392,47 @@ describe.each([false, true])('putting things somewhere (optimistic: %s)', optimi
         }
       },
     );
+
+    it('a drop on the very point where one of its kind stands is the new stack, not the old one', async () => {
+      const w = await open([stone('old', 1, { x: 1, y: 1 }), stone('stone', 4, inBag)], { optimistic });
+      const renamed: string[] = [];
+      w.save.on('change', change => renamed.push(...(change.renamed?.values() ?? [])));
+      const drop = end(w, true, () => w.save.drop('stone', { at: { x: 1, y: 1 } }));
+      const shown = w.save.inventory.list('place').find(i => i.pending);
+      expect(await drop).toMatchObject({ status: 'awarded', quantity: 4 });
+      expect(w.here()).toEqual({ old: at(1, 1), 'server-1': at(1, 1) });
+      if (!optimistic) return;
+      expect(renamed).toEqual(['server-1']);
+      expect((await w.save.move(shown!, { x: 5, y: 5 })).status).toBe('awarded');
+      expect(w.here()).toEqual({ old: at(1, 1), 'server-1': at(5, 5) });
+    });
+
+    it('a drop without a point is the stack it joined, which was there before', async () => {
+      const w = await open([stone('loose', 1), stone('stone', 4, inBag)], { optimistic });
+      w.fates.push(() => jsonResponse(400, { code: 'no', message: 'No.' }));
+      const pickUp = w.save.pickUp('loose'); // shown as gone, so the drop is shown as a stack of its own
+      const drop = end(w, true, () => w.save.drop('stone', { quantity: 2 }));
+      const shown = w.save.inventory.list('place').find(i => i.pending);
+      expect(await code(pickUp)).toBe('no');
+      expect(await drop).toMatchObject({ status: 'awarded', quantity: 2 });
+      expect(w.save.inventory.list('place').filter(i => i.key !== 'toOverlook').map(i => [i.id, i.quantity])).toEqual([['loose', 3]]);
+      if (!optimistic) return;
+      expect((await w.save.move(shown!, { x: 5, y: 5 })).status).toBe('awarded');
+      expect(w.here()).toEqual({ loose: at(5, 5) });
+    });
   });
 });
+
+/** Never called: it only has to compile. Three.js marks its vectors so; their y is the height, which a spot has in z. */
+export function aVectorIsNoSpot(save: Save<GameContract>, point: { x: number; y: number; z: number; readonly isVector3: true }, spot: Spot, item: Item<GameContract>): void {
+  // @ts-expect-error: convert it with `fromThree`
+  void save.move('axe', point);
+  // @ts-expect-error: convert it with `fromThree`
+  void save.drop('axe', { at: point });
+  void save.move('axe', fromThree(point));
+  void save.drop('axe', { at: spot });
+  if (item.placement) void save.move('axe', item.placement);
+}
 
 describe('shown before the answer', () => {
   beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
