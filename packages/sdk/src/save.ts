@@ -6,6 +6,7 @@ import type { GameConfig, GameState, Guid, Inventory, InventoryChange, Process, 
 import { BackendError } from './errors';
 import { Places, type PlaceLoading } from './places';
 import type { GameBackend } from './port';
+import { CommandQueue, type Command } from './queue';
 import { affordableExecutions } from './rules/affordability';
 import { spaceUsed } from './rules/capacity';
 import { cooldownRemaining } from './rules/cooldown';
@@ -205,6 +206,9 @@ interface Ready {
   inputs: Inventory[] | undefined;
 }
 
+/** A call that is checked before it is sent, and answers with a result either way. */
+type Checked<C extends GameContract> = Command<Snapshot, ActionResult<C>, Reason>;
+
 /** Types that can start with no item to act on: what they make, or teach, is not there yet. */
 const TARGETLESS: readonly WorkflowType[] = [
   WorkflowType.Build,
@@ -230,12 +234,18 @@ export class Save<C extends GameContract> {
   private readonly keyOfResource = new Map<number, ResourceKey<C>>();
   private readonly keyOfLevel = new Map<number, ResourceKey<C>>();
   private readonly keyOfWorkflow = new Map<Guid, ActionKey<C>>();
-  private readonly starting = new Set<Guid>();
   private readonly collecting = new Map<Guid, Promise<ActionResult<C>>>();
   /** Processes the server said are not done yet: when to ask again. */
   private readonly retries = new Map<Guid, { attempts: number; atMs: number }>();
   /** An answer was lost, so what we know may be behind the server. */
   private stale = false;
+  /** Everything that writes goes through here, in the order of the calls. */
+  private readonly queue = new CommandQueue<Snapshot>({
+    assertOpen: () => this.assertOpen(),
+    refresh: () => (this.stale ? this.ready() : undefined),
+    confirmed: () => this.store.confirmed,
+    publish: () => this.store.publish(),
+  });
 
   /** @internal use `client.saves` */
   constructor(
@@ -418,34 +428,12 @@ export class Save<C extends GameContract> {
     if (!Number.isInteger(quantity) || quantity < 1) {
       throw new BackendError('precondition', 'quantity must be a whole number of at least 1.');
     }
-    await this.ready();
-
-    const at = this.store.confirmed;
-    const check = this.check(workflow, options.target, at);
-    if ('code' in check) return failed(check);
-    // The request is clamped to what the target row holds. Say so instead of quietly running fewer.
-    const most = clampQuantity(quantity, check.target);
-    if (most < quantity) {
-      return failed({ code: 'quantity_out_of_range', message: `Only ${most} at a time here.` });
-    }
-    const lock = check.target?.inventoryGuid ?? workflow.workflowGuid;
-    if (this.starting.has(lock)) return failed({ code: 'in_progress', message: 'Already in progress.' });
-
-    const request = buildStartRequest({
-      ...check,
-      quantity,
-      playerInvGuid: at.playerCharInvGuid,
-      locationInvGuid: at.locationInvGuid,
-      currentTurn: at.currentTurn,
-    });
-    this.starting.add(lock);
-    try {
-      return await this.accept(await this.backend.startProcess(request), request.quantity);
-    } catch (e) {
-      return await this.refusedOrThrow(e);
-    } finally {
-      this.starting.delete(lock);
-    }
+    const { shown } = this.store;
+    const here = options.target ?? this.targets(workflow, shown)[0]?.inventoryGuid;
+    // What the player saw is what is meant, also when it is gone by the turn of the call. When what is shown is known
+    // to be out of date, the choice waits for the re-read.
+    const target = this.stale ? options.target : here;
+    return this.submit({ lock: here ?? workflow.workflowGuid, plan: at => this.planRun(workflow, target, quantity, at) });
   }
 
   /**
@@ -453,50 +441,16 @@ export class Save<C extends GameContract> {
    * itself. A move that beats the player has `place` in its result, and the fight is over.
    */
   async foeTurn(): Promise<FoeMove<C>[]> {
-    await this.ready();
+    this.assertOpen();
     const lock = 'foeTurn';
-    if (this.starting.has(lock)) return [];
-    this.starting.add(lock);
-    try {
-      const moves: FoeMove<C>[] = [];
-      for (const { inventoryGuid } of this.fighting(this.store.confirmed)) {
-        this.assertOpen();
-        const at = this.store.confirmed;
-        const row = this.fighting(at).find(i => i.inventoryGuid === inventoryGuid); // gone when the player was beaten
-        const known = row ? (this.store.index.level(row.resourceLevelId)?.workflows ?? []) : [];
-        const options = known.filter(w => w.workflowType === WorkflowType.CombatMove && w.status === EntityStatus.Active);
-        const workflow = options[Math.floor(Math.random() * options.length)];
-        if (!row || !workflow) continue;
-        const foe = this.item(row, 'player', at);
-        const request = buildStartRequest({
-          workflow,
-          target: at.row(at.playerCharInvGuid),
-          quantity: 1,
-          playerInvGuid: inventoryGuid,
-          locationInvGuid: at.locationInvGuid,
-          currentTurn: at.currentTurn,
-          isEnMv: true,
-        });
-        const before = this.playerIn(at)?.stats as { readonly [stat: string]: { readonly value: number } | undefined } | undefined;
-        let result: ActionResult<C>;
-        try {
-          result = this.toldApart(await this.accept(await this.backend.startProcess(request), 1), before);
-        } catch (e) {
-          result = await this.refusedOrThrow(e);
-        }
-        moves.push({ foe, action: this.keyOfWorkflow.get(workflow.workflowGuid), name: workflow.name, result });
-      }
-      return moves;
-    } finally {
-      this.starting.delete(lock);
-    }
+    return this.queue.holds(lock) ? [] : this.enqueue(() => this.moveFoes(), lock);
   }
 
   /** Finishes a process whose time is up. Before that it changes nothing and answers `active`. */
   collect(processId: string): Promise<ActionResult<C>> {
     const running = this.collecting.get(processId);
     if (running) return running;
-    const call = this.collectOnce(processId).finally(() => this.collecting.delete(processId));
+    const call = this.enqueue(() => this.collectOnce(processId)).finally(() => this.collecting.delete(processId));
     this.collecting.set(processId, call);
     return call;
   }
@@ -504,33 +458,25 @@ export class Save<C extends GameContract> {
   /** Ends the turn of a turn-based game. One result per process the turn moved. */
   async endTurn(): Promise<ActionResult<C>[]> {
     if (!this.store.shown.isTurnBased) throw new BackendError('precondition', 'This game has no turns.');
-    await this.ready();
-    try {
+    return this.enqueue(async () => {
       const place = this.store.confirmed.locationInvGuid;
-      const result = await this.backend.endTurn();
+      const result = await this.backend.endTurn().catch(e => this.lost(e));
       this.store.applyEndTurn(result, this.backend.clock.now());
       await this.followPlayer(place);
-      this.store.publish();
       return this.results(result.processes, place);
-    } catch (e) {
-      throw await this.lost(e);
-    }
+    });
   }
 
   /** Settles everything that finished while nobody was looking. Loading a save does this already. */
   async catchUp(): Promise<ActionResult<C>[]> {
-    await this.ready();
-    try {
+    return this.enqueue(async () => {
       const place = this.store.confirmed.locationInvGuid;
-      const processes = await this.backend.catchUp();
+      const processes = await this.backend.catchUp().catch(e => this.lost(e));
       const now = this.backend.clock.now();
       for (const p of processes) this.store.apply(p, now);
       await this.followPlayer(place);
-      this.store.publish();
       return this.results(processes, place);
-    } catch (e) {
-      throw await this.lost(e);
-    }
+    });
   }
 
   /** @internal reads what lies at the current place, which the save itself does not carry */
@@ -551,6 +497,75 @@ export class Save<C extends GameContract> {
   }
 
   // ---- internals ------------------------------------------------------------------------------
+
+  /** Refuses at once what cannot be done as things are shown now; the rest is checked again at its turn. */
+  private async submit(command: Checked<C>): Promise<ActionResult<C>> {
+    this.assertOpen();
+    const step = command.plan(this.store.shown);
+    if ('code' in step && !this.stale) return failed(step);
+    if (command.lock !== undefined && this.queue.holds(command.lock)) return failed({ code: 'in_progress', message: 'Already in progress.' });
+    const result = await this.queue.add(command);
+    return 'code' in result ? failed(result) : result;
+  }
+
+  /** For a call that needs no check, or can only be checked at its turn. */
+  private async enqueue<R>(work: () => Promise<R>, lock?: string): Promise<R> {
+    this.assertOpen();
+    return this.queue.add<R>({ lock, plan: () => ({ send: work, apply: (result: R) => result }) });
+  }
+
+  private planRun(workflow: WorkflowDef, target: Guid | undefined, quantity: number, at: Snapshot): ReturnType<Checked<C>['plan']> {
+    const check = this.check(workflow, target, at);
+    if ('code' in check) return check;
+    // The request is clamped to what the target row holds. Say so instead of quietly running fewer.
+    const most = clampQuantity(quantity, check.target);
+    if (most < quantity) return { code: 'quantity_out_of_range', message: `Only ${most} at a time here.` };
+    const request = buildStartRequest({
+      ...check,
+      quantity,
+      playerInvGuid: at.playerCharInvGuid,
+      locationInvGuid: at.locationInvGuid,
+      currentTurn: at.currentTurn,
+    });
+    return {
+      send: () => this.backend.startProcess(request),
+      apply: (answer: Process) => this.accept(answer, request.quantity),
+      failed: e => this.refusedOrThrow(e),
+    };
+  }
+
+  private async moveFoes(): Promise<FoeMove<C>[]> {
+    const moves: FoeMove<C>[] = [];
+    for (const { inventoryGuid } of this.fighting(this.store.confirmed)) {
+      this.assertOpen();
+      this.store.publish(); // each move is shown when it is answered
+      const at = this.store.confirmed;
+      const row = this.fighting(at).find(i => i.inventoryGuid === inventoryGuid); // gone when the player was beaten
+      const known = row ? (this.store.index.level(row.resourceLevelId)?.workflows ?? []) : [];
+      const options = known.filter(w => w.workflowType === WorkflowType.CombatMove && w.status === EntityStatus.Active);
+      const workflow = options[Math.floor(Math.random() * options.length)];
+      if (!row || !workflow) continue;
+      const foe = this.item(row, 'player', at);
+      const request = buildStartRequest({
+        workflow,
+        target: at.row(at.playerCharInvGuid),
+        quantity: 1,
+        playerInvGuid: inventoryGuid,
+        locationInvGuid: at.locationInvGuid,
+        currentTurn: at.currentTurn,
+        isEnMv: true,
+      });
+      const before = this.playerIn(at)?.stats as { readonly [stat: string]: { readonly value: number } | undefined } | undefined;
+      let result: ActionResult<C>;
+      try {
+        result = this.toldApart(await this.accept(await this.backend.startProcess(request), 1), before);
+      } catch (e) {
+        result = await this.refusedOrThrow(e);
+      }
+      moves.push({ foe, action: this.keyOfWorkflow.get(workflow.workflowGuid), name: workflow.name, result });
+    }
+    return moves;
+  }
 
   private workflow(action: string): WorkflowDef {
     const guid = own(this.contract.actions, action) ? this.contract.actions[action].workflowGuid : undefined;
@@ -673,7 +688,6 @@ export class Save<C extends GameContract> {
   }
 
   private async collectOnce(processId: Guid): Promise<ActionResult<C>> {
-    await this.ready();
     const { index, confirmed } = this.store;
     const process = confirmed.processes.find(p => p.processGuid === processId);
     if (!process) throw new BackendError('precondition', `Unknown process ${processId}.`);
@@ -690,10 +704,7 @@ export class Save<C extends GameContract> {
       if (e instanceof BackendError && e.kind === 'rejected') {
         // Busy means ask again; any other refusal is final and would only repeat.
         if (e.code === 'SaveBusy') this.retryLater(processId);
-        else {
-          this.store.dropProcess(processId);
-          this.store.publish();
-        }
+        else this.store.dropProcess(processId);
       }
       return await this.refusedOrThrow(e);
     }
@@ -711,7 +722,6 @@ export class Save<C extends GameContract> {
     const rows = collectChanges(p, held);
     this.store.apply(p, this.backend.clock.now());
     await this.followPlayer(place);
-    this.store.publish();
     // The engine answers a start it could not pay for with Awarded, quantity 0 and no changes (a Produce whose inputs
     // another tab spent). The local check let it through, so what this page knows is out of date: read it again.
     if (p.status === EntityStatus.Awarded && p.quantity === 0 && rows.length === 0) {
@@ -762,16 +772,16 @@ export class Save<C extends GameContract> {
       this.stale = true;
       return failed({ code: e.code ?? 'rejected', message: e.message });
     }
-    throw await this.lost(e);
+    return this.lost(e);
   }
 
-  /** The server may have acted although its answer never came, so read the truth again. Returns the error to throw. */
-  private async lost(e: unknown): Promise<unknown> {
+  /** The server may have acted although its answer never came, so read the truth again. Then throws the error. */
+  private async lost(e: unknown): Promise<never> {
     if (e instanceof BackendError && ['unreachable', 'server', 'invalid-response'].includes(e.kind)) {
       this.stale = true;
       await this.ready().catch(() => undefined); // the next call tries again
     }
-    return e;
+    throw e;
   }
 
   /** Checked before every request: the session is that of the save opened last. */
@@ -1005,28 +1015,24 @@ export class Save<C extends GameContract> {
     if (quantity !== undefined && (!Number.isInteger(quantity) || quantity < 1)) {
       throw new BackendError('precondition', 'quantity must be a whole number of at least 1.');
     }
-    await this.ready();
-    const { confirmed, index } = this.store;
-    const ready = planTransfer(order, confirmed, index, row => this.nameOf(row));
-    if ('code' in ready) return failed(ready);
-    const { row, request } = ready;
-    if (this.starting.has(row.inventoryGuid)) return failed({ code: 'in_progress', message: 'Already in progress.' });
+    return this.submit({ lock: order.item, plan: at => this.planMove(order, at) });
+  }
 
-    this.starting.add(row.inventoryGuid);
-    try {
-      const answer = await this.backend.startProcess(request);
-      const refused = transferRefusal(answer);
-      if (refused) {
-        // Nothing moved, though the local check allowed it: what this page knows may be out of date.
+  private planMove(order: TransferOrder, at: Snapshot): ReturnType<Checked<C>['plan']> {
+    const ready = planTransfer(order, at, this.store.index, row => this.nameOf(row));
+    if ('code' in ready) return ready;
+    const { request } = ready;
+    return {
+      send: () => this.backend.startProcess(request),
+      apply: async (answer: Process) => {
+        const refused = transferRefusal(answer);
+        if (!refused) return this.accept(answer, request.quantity, ready);
+        // Nothing moved, though the check allowed it: what this page knows may be out of date.
         this.stale = true;
         return failed(refused);
-      }
-      return await this.accept(answer, request.quantity, ready);
-    } catch (e) {
-      return await this.refusedOrThrow(e);
-    } finally {
-      this.starting.delete(row.inventoryGuid);
-    }
+      },
+      failed: e => this.refusedOrThrow(e),
+    };
   }
 
   private look(i: Inventory): Pick<Item<C>, 'key' | 'name' | 'quantity' | 'imageUrl'> {

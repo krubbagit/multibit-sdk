@@ -22,8 +22,8 @@ For AI coding agents. The README has the full example and the table of calls.
 - Places load when the player arrives. Leave `places` in `createClient` at its default unless the user wants places read
   ahead; then use `'neighbors'`, and `'all'` only for a small game. `save.peek(place)` can be undefined: handle that.
 - After an arrival, show `save.stories()` (names; there is no player for `doc`). Skip one with `once` that has been shown.
-- Disable buttons while a call is running. For a stream of events, queue them and send one `save.run` at a time;
-  `quantity` cannot batch them (it is capped by what the target holds).
+- Disable buttons while a call is running. The same action twice at once is refused (`in_progress`), so for a stream of
+  events keep a list and send one `save.run` at a time; `quantity` cannot batch them (it is capped by what the target holds).
 - After a `failed` result with code `nothing_done`, call `save.catchUp()` and draw: the page's numbers were stale.
 - Show prices and rewards from the contract's `inputs` and `outputs`, not from numbers typed into the code.
 - A game without a bundler: see `docs/static-site-guide.md` in the repository (one script file, a JSON contract).
@@ -33,6 +33,7 @@ For AI coding agents. The README has the full example and the table of calls.
 - For each item with `chest` (at the place or in the bag), draw `save.inventory.contents(item)` with a Take button (`save.take(it)`) on what
   has `canTake`, and a Put button (`save.put(it, chest)`) on bag items with `canPut`. When the contract has an `Open` action on that chest, run it
   first and show the contents after `awarded`. Something in a chest must be taken before `save.run` can use it.
-- `await` each `pickUp`, `drop`, `put` and `take` before the next, also in a "take all" button. Show all of `changes`: a move can set off a reward.
+- The SDK sends one call at a time, in order, so a "take all" button can start every `take` at once. `await` a call only when the next one
+  needs what it brings, and catch the errors of each. Show all of `changes`: a move can set off a reward.
 - Not available: travel by map, equipping gear, playing stories (you get names and raw documents), sounds, password or social sign-in. Do not fake them; tell the user.
 - Develop on `http://localhost:5173`. Other addresses are blocked by the API until the server allows them.

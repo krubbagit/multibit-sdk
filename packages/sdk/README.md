@@ -149,6 +149,26 @@ Good to know:
   can send codes that are not listed here.
 - An input marked `at: 'place'` in the contract must lie at the place; what the player carries does not count.
 
+## Several calls at once
+
+The SDK sends one call at a time and in the order you made them: `run`, `travel`, `pickUp`, `drop`, `put`, `take`, `collect`,
+`endTurn`, `foeTurn` and `catchUp`. The next one is sent when the answer to the last one is in `save`. So you need not
+`await` one call before you make the next, and counts are right however slow an answer is. What to know:
+
+- **A call is checked twice:** when you make it, and again at its turn. One that no longer works by then is `failed` with
+  the usual `reason`, and nothing is sent: a `pickUp` made during a trip is `target_missing` after the arrival.
+- **It is checked against what `save` shows now**, not against what a call that still waits will bring. To use something that is
+  still being picked up, `await` the `pickUp` first.
+- `run` acts on the thing it would have used when you made the call. If that is gone by its turn, it takes no other.
+- The same thing twice at once is still refused with `in_progress`, and a second `foeTurn()` gives an empty list.
+- `collect` answers at its turn, also when it has nothing to do yet.
+- A call that fails does not stop those behind it. Each one can throw, so catch the error of every call you do not `await`.
+- A request that gets no answer within 30 seconds is given up as `unreachable`. Signing in, reading the game's rules
+  and starting a new save have no limit.
+- When another save is opened, the calls that still wait throw `precondition`.
+
+An arrival is shown in one step: `save` stays at the old place until the new one has been read.
+
 ## Players with an email
 
 A guest lives in one browser. A player who gives an email can come back from any browser. You draw the form; the
@@ -224,7 +244,8 @@ if (chest) {
 - What is in a chest is not in `list` or `count`, and no action can use it: `take` it first.
 - A chest can be picked up only when it is empty. One that lies in another chest stays there.
 - Moving part of a stack, or onto another stack, changes ids. Read `contents` and `list` again after each call.
-- Wait for each move before the next: `await` it, and do not start several at once.
+- Several moves of different things can be started at once, also in a "take all" button: they are sent one after the other.
+  See Several calls at once.
 - A unique thing always moves whole; `quantity` is for stacks.
 - `changes` tells what the bag gained or lost. A `take` or `pickUp` can also set something off in the game, such as a reward:
   that is in `changes` too, with `at: 'place'` for what came to the place. A thing that is used up at once is not listed.

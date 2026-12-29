@@ -161,6 +161,12 @@ describe('a fight', () => {
     expect(w.sent).toEqual([]);
   });
 
+  it('a second foeTurn() while the first is on its way does nothing', async () => {
+    const w = await open([wisp('w', PLAYER)]);
+    const [first, second] = await Promise.all([w.save.foeTurn(), w.save.foeTurn()]);
+    expect([first.length, second.length, w.sent.length]).toEqual([1, 0, 1]);
+  });
+
   it('foeTurn() stops when another save is opened in the middle of it', async () => {
     const w = await open([wisp('w1', PLAYER), wisp('w2', PLAYER)]);
     const { startProcess } = w.backend.handlers;

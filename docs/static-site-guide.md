@@ -109,7 +109,7 @@ try { /* guest, latestOrNew */ } catch (e) { offline(e.message); }
 
 ## 7. Many small events: queue them
 
-One `save.run` is one request, and two starts on the same thing at the same moment are refused (`in_progress`). For a
+The SDK sends one call at a time by itself, but two starts on the same thing at the same moment are refused (`in_progress`). For a
 stream of events (rings in a race), keep an array and send one at a time:
 
 ```js
@@ -142,7 +142,8 @@ A refusal is a normal result: `status: 'failed'` and a `reason` with a `code` an
 | `nothing_done` | The server did nothing: the page's numbers were out of date (the player spent the money in another tab). The save is read again before the next call; call `save.catchUp()` to show the true numbers at once | "Produced 0 of 1 — not enough inputs." |
 | `rejected`, or a code from the server | The server refused the start | the server's words |
 
-A thrown `BackendError` is different: the call itself failed. `kind: 'unreachable'` covers offline and a CORS refusal.
+A thrown `BackendError` is different: the call itself failed. `kind: 'unreachable'` covers offline, no answer
+within 30 seconds, and a CORS refusal.
 
 ## 9. Check it for real
 
