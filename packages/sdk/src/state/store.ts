@@ -12,16 +12,20 @@ import { applyProcess } from './process-model';
  * Every inventory change in a response, each row once. The server copies the rows of a process it triggered onto the
  * process that set it off: whole when that one had not touched the row, else the new quantity but not the amount. So
  * the outer row wins (the inner one can be an older picture of it) and only a missing amount is added.
+ * A unique thing that moved is listed twice, and the server corrects only the first of the two: the second takes its
+ * quantity from the inner row.
  * `held` gives the quantity a row had before, where known; it settles what the two rows alone cannot.
  */
 export function collectChanges(p: Process, held: (guid: Guid) => number | undefined = () => undefined): InventoryChange[] {
   const inner = p.modifiedProcesses.filter(m => m.status !== EntityStatus.Failed).flatMap(m => collectChanges(m, held));
   const outer = new Set(p.changes.map(c => c.inventoryGuid));
-  const rows = p.changes.map(row => {
+  const rows = p.changes.map((row, i) => {
+    const second = p.changes.findIndex(c => c.inventoryGuid === row.inventoryGuid) < i;
     const before = held(row.inventoryGuid);
-    let qtyChg = row.qtyChg ?? 0;
+    let { quantity, qtyChg = 0 } = row;
     for (const again of inner) {
       if (again.inventoryGuid !== row.inventoryGuid || again.parentInvGuid !== row.parentInvGuid || !again.qtyChg) continue;
+      if (second) quantity = again.quantity;
       const copied = again.qtyChg === row.qtyChg && again.quantity === row.quantity;
       if (!copied || (before !== undefined && row.quantity - before === qtyChg + again.qtyChg)) qtyChg += again.qtyChg;
     }
@@ -29,7 +33,7 @@ export function collectChanges(p: Process, held: (guid: Guid) => number | undefi
     if (row.leveledUpTo && before !== undefined && before >= 0) qtyChg = row.quantity - before;
     // Clearing something away can be reported twice over. It never costs more than there was.
     if (before !== undefined && before >= 0 && qtyChg < -before) qtyChg = -before;
-    return qtyChg === (row.qtyChg ?? 0) ? row : { ...row, qtyChg };
+    return qtyChg === (row.qtyChg ?? 0) && quantity === row.quantity ? row : { ...row, quantity, qtyChg };
   });
   return [...rows, ...inner.filter(row => !outer.has(row.inventoryGuid))];
 }

@@ -45,6 +45,11 @@ function world(options: Options = {}) {
 }
 
 const change = (row: Inventory, partial: Partial<InventoryChange>): InventoryChange => ({ ...row, qtyChg: 0, ...partial });
+/** What the server lists for a unique row that moved: gone where it was, and there where it went. */
+const moved = (row: Inventory, parentInvGuid: string): InventoryChange[] => [
+  change(row, { quantity: 0, qtyChg: -row.quantity }),
+  change(row, { parentInvGuid, qtyChg: row.quantity }),
+];
 /** A place the player has not been to yet in this session. */
 const PLACE_READS = ['inventoryForLocation', 'storiesForLocation', 'locationStories'];
 const inShop = (i: Inventory): boolean => i.inShop;
@@ -124,7 +129,7 @@ describe('pick up and drop', () => {
   it('picks up with a transfer to the player and applies the answer', async () => {
     const w = world({ extra: [dreamHere] });
     w.backend.handlers.startProcess = async req =>
-      proc({ processGuid: req.processGuid, procType: ProcessType.IsTransfer, changes: [change({ ...dreamHere, parentInvGuid: PLAYER }, { qtyChg: 0 })] });
+      proc({ processGuid: req.processGuid, procType: ProcessType.IsTransfer, changes: moved(dreamHere, PLAYER) });
     const save = await w.saves.new();
     const item = save.inventory.list('place').find(i => i.key === 'theWoodcuttersDream')!;
     const result = await save.pickUp(item);
@@ -197,8 +202,7 @@ describe('pick up and drop', () => {
     w.backend.handlers.startProcess = req =>
       new Promise(resolve => {
         const row = axes.find(a => a.inventoryGuid === req.targetInvGuid)!;
-        const changes = [change(row, { quantity: 0, qtyChg: -1 }), change(row, { parentInvGuid: PLAYER, qtyChg: 1 })];
-        answers.push(() => resolve(proc({ processGuid: req.processGuid, procType: ProcessType.IsTransfer, changes })));
+        answers.push(() => resolve(proc({ processGuid: req.processGuid, procType: ProcessType.IsTransfer, changes: moved(row, PLAYER) })));
       });
     const save = await w.saves.new();
     const moves = axes.map(a => save.pickUp(a.inventoryGuid));
@@ -207,6 +211,64 @@ describe('pick up and drop', () => {
     const results = await Promise.all(moves);
     expect(results.map(r => r.changes.map(c => [c.key, c.delta]))).toEqual([[['axe', 1]], [['axe', 1]]]);
     expect(save.inventory.count('axe')).toBe(2);
+  });
+
+  describe('that sets something off (OnAcquire)', () => {
+    const crate = inv({ inventoryGuid: 'crate', resourceLevelId: CRATE, rscType: ResourceType.Chest, parentInvGuid: LOC });
+    const movable = (config: GameConfig): void => {
+      addChests(config);
+      for (const level of [L579.axe1, L579.lumber]) findResource(config, level).meta = { canTx: 1 };
+    };
+    /** Moves `item` into the bag. The server lists what the triggered workflow changed on the move too, as `merged`. */
+    const acquire = async (item: Inventory, rows: (paid: InventoryChange) => { merged: InventoryChange[]; own: InventoryChange[] }, extra: Inventory[] = []) => {
+      const w = world({ config: movable, extra: [crate, item, ...extra] });
+      const { merged, own } = rows(change(w.row(L579.gold), { quantity: 40, qtyChg: 10 }));
+      w.backend.handlers.startProcess = async req =>
+        proc({
+          processGuid: req.processGuid,
+          procType: ProcessType.IsTransfer,
+          changes: merged,
+          modifiedProcesses: [proc({ processGuid: 'acquired', workflowType: WorkflowType.HandleEvent, changes: own })],
+        });
+      const save = await w.saves.new();
+      const result = await (item.parentInvGuid === LOC ? save.pickUp(item.inventoryGuid) : save.take(item.inventoryGuid));
+      return { save, changes: result.changes.map(({ key, delta, at }) => [key, delta, ...(at ? [at] : [])]) };
+    };
+    const axeAt = (parentInvGuid: string) =>
+      inv({ inventoryGuid: 'axe', resourceLevelId: L579.axe1, rscType: ResourceType.Gear, parentInvGuid });
+
+    it.each([['picked up', LOC], ['taken from a chest', 'crate']])('tells what a thing %s paid, and the thing once', async (_, from) => {
+      const { save, changes } = await acquire(axeAt(from), paid => ({ merged: [...moved(axeAt(from), PLAYER), paid], own: [paid] }));
+      expect(changes).toEqual([['axe', 1], ['gold', 10]]);
+      expect(save.inventory.count('gold')).toBe(40);
+      expect(save.inventory.count('axe')).toBe(1);
+    });
+
+    it('tells what it left at the place', async () => {
+      const left = change(inv({ resourceLevelId: L579.wood, quantity: 2, parentInvGuid: LOC }), { qtyChg: 2 });
+      const { changes } = await acquire(axeAt(LOC), () => ({ merged: [...moved(axeAt(LOC), PLAYER), left], own: [left] }));
+      expect(changes).toEqual([['axe', 1], ['wood', 2, 'place']]);
+    });
+
+    it('a unique thing that is used up at once was not gained', async () => {
+      // The server corrects only the first row with this id, which is the one that left: the other still says 1.
+      const used = change(axeAt(PLAYER), { quantity: 0, qtyChg: -1 });
+      const { save, changes } = await acquire(axeAt(LOC), paid => ({ merged: [...moved(axeAt(LOC), PLAYER), paid], own: [used, paid] }));
+      expect(changes).toEqual([['gold', 10]]);
+      expect(save.inventory.count('axe')).toBe(0);
+    });
+
+    it('a stack that is partly used up at once is told as what is left of it', async () => {
+      const lying = inv({ resourceLevelId: L579.lumber, quantity: 3, parentInvGuid: LOC });
+      const carried = inv({ resourceLevelId: L579.lumber, quantity: 2, parentInvGuid: PLAYER });
+      const rows = (paid: InventoryChange) => ({
+        merged: [change(lying, { quantity: 0, qtyChg: -3 }), change(carried, { quantity: 4, qtyChg: 3 }), paid],
+        own: [change(carried, { quantity: 4, qtyChg: -1 }), paid],
+      });
+      const { save, changes } = await acquire(lying, rows, [carried]);
+      expect(changes).toEqual([['lumber', 2], ['gold', 10]]);
+      expect(save.inventory.count('lumber')).toBe(4);
+    });
   });
 
   describe.each([
@@ -324,7 +386,7 @@ describe('chests', () => {
 
   it('takes a unique thing out: the same id, now in the bag', async () => {
     const { save, answer, backend } = await open(crate, axeAt('crate'));
-    answer(change(axeAt('crate'), { quantity: 0, qtyChg: -1 }), change(axeAt(PLAYER), { qtyChg: 1 }));
+    answer(...moved(axeAt('crate'), PLAYER));
     const result = await save.take(save.inventory.contents('crate')[0]);
     expect(argsOf(backend, 'startProcess')).toMatchObject([
       { workflowType: WorkflowType.Manage, targetInvGuid: 'axe', destParentInvGuid: PLAYER, quantity: 1 },

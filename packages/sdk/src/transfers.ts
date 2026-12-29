@@ -2,7 +2,7 @@
 // as pure functions; `Save` only sends the request and applies the answer.
 
 import { EntityStatus, FAILED_PROCESS_FALLBACK_MESSAGE, ProcessType, ResourceType, WorkflowType, newGuid } from './domain';
-import type { Guid, Inventory, Process, StartProcessRequest } from './domain';
+import type { Guid, Inventory, InventoryChange, Process, StartProcessRequest } from './domain';
 import { hasSpace, isContainerContent, spaceNeeded, spaceUsed, type Holder } from './rules/capacity';
 import type { ConfigIndex } from './rules/config-index';
 import { isLive, type InventoryView } from './rules/view';
@@ -153,10 +153,11 @@ export function transferRefusal(answer: Pick<Process, 'status' | 'errMsg' | 'err
 }
 
 /**
- * What an answer to a transfer means: refused, or how many the bag gained or lost. That is the quantity asked for, since
- * the server moves all of it or nothing. Counting the bag before and after would mix up two moves on their way at once.
+ * The rows of an answer that tell what a move did to the bag. The server names the moved thing on both sides, so its other
+ * side is left out. A move into the bag can set off workflows, whose rows count wherever they are; other moves set off nothing.
  */
-export function transferOutcome(answer: Process, { request }: ReadyTransfer): { bagDelta: number } | Reason {
-  const intoBag = request.destParentInvGuid === request.playerInvGuid;
-  return transferRefusal(answer) ?? { bagDelta: intoBag ? request.quantity : -request.quantity };
+export function withoutOtherSide(rows: readonly InventoryChange[], { row, request }: ReadyTransfer): InventoryChange[] {
+  const { destParentInvGuid: to, playerInvGuid: bag } = request;
+  if (to !== bag) return rows.filter(r => r.parentInvGuid !== to);
+  return rows.filter(r => r.inventoryGuid !== row.inventoryGuid || r.parentInvGuid === bag);
 }

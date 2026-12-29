@@ -3,7 +3,7 @@ import { EntityStatus, ProcessType, ResourceType, WorkflowType } from '../domain
 import type { Inventory } from '../domain';
 import { FAILED_PROCESS_FALLBACK_MESSAGE } from '../domain/process-outcome';
 import { LOC, PLAYER, inv, makeView, proc, synthetic } from '../rules/__tests__/helpers';
-import { planTransfer, transferOutcome, transferRefusal, type ReadyTransfer, type TransferKind, type TransferOrder } from '../transfers';
+import { planTransfer, transferRefusal, withoutOtherSide, type TransferKind, type TransferOrder } from '../transfers';
 
 const { config, idx: index } = synthetic();
 /** Levels of the synthetic game. The Pebble and the Quest Token (which must stay in the bag) can be moved. */
@@ -55,28 +55,33 @@ describe('transferRefusal', () => {
   });
 });
 
-describe('transferOutcome', () => {
-  const ready = (destParentInvGuid: string): ReadyTransfer => ({
-    row: inv({ resourceLevelId: 1 }),
-    request: {
+describe('withoutOtherSide', () => {
+  const at = (inventoryGuid: string, parentInvGuid: string, qtyChg: number) => ({ ...inv({ resourceLevelId: 1, inventoryGuid, parentInvGuid }), qtyChg });
+  const left = (from: string, to: string, ...rows: ReturnType<typeof at>[]) => {
+    const request = {
       processGuid: 'p',
       procType: ProcessType.IsTransfer,
       targetInvGuid: 'item',
-      destParentInvGuid,
+      destParentInvGuid: to,
       playerInvGuid: PLAYER,
       locationInvGuid: LOC,
       quantity: 3,
-    },
+    };
+    return withoutOtherSide(rows, { row: at('item', from, 0), request }).map(r => [r.inventoryGuid, r.qtyChg]);
+  };
+
+  it('into the bag: not the row that left, but everything else', () => {
+    for (const from of [LOC, 'crate']) {
+      expect(left(from, PLAYER, at('item', from, -3), at('stack', PLAYER, 3))).toEqual([['stack', 3]]);
+      expect(left(from, PLAYER, at('item', from, -1), at('item', PLAYER, 1), at('new', LOC, 2))).toEqual([['item', 1], ['new', 2]]);
+    }
   });
 
-  it('is what the bag gained or lost: the quantity asked for', () => {
-    expect(transferOutcome(proc({ processGuid: 'p' }), ready(PLAYER))).toEqual({ bagDelta: 3 });
-    expect(transferOutcome(proc({ processGuid: 'p' }), ready(LOC))).toEqual({ bagDelta: -3 });
-  });
-
-  it('is the reason when the server refused', () => {
-    const refused = proc({ processGuid: 'p', status: EntityStatus.Failed, errCode: 'none_left', errMsg: 'None left.' });
-    expect(transferOutcome(refused, ready(PLAYER))).toEqual({ code: 'none_left', message: 'None left.' });
+  it('out of the bag: not the row it went to', () => {
+    for (const to of [LOC, 'crate']) {
+      expect(left(PLAYER, to, at('item', PLAYER, -3), at('stack', to, 3))).toEqual([['item', -3]]);
+      expect(left(PLAYER, to, at('item', PLAYER, -1), at('item', to, 1))).toEqual([['item', -1]]);
+    }
   });
 });
 

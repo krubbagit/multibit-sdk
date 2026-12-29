@@ -17,7 +17,7 @@ import { effectiveTags, missingRequirements } from './rules/requirements';
 import { isLive, scopeOf } from './rules/view';
 import { buildStartRequest } from './start-request';
 import { SaveStore, collectChanges, placeAfter } from './state/store';
-import { isMovable, isUsableChest, planTransfer, transferOutcome, type TransferOrder } from './transfers';
+import { isMovable, isUsableChest, planTransfer, transferRefusal, withoutOtherSide, type ReadyTransfer, type TransferOrder } from './transfers';
 
 /** Where an item is: carried by the player, lying at the current place, or on sale. */
 export type Where = 'player' | 'place' | 'shop';
@@ -688,8 +688,8 @@ export class Save<C extends GameContract> {
     this.retries.set(processId, { attempts, atMs: this.backend.clock.now() + wait });
   }
 
-  /** Applies an answer to a start or a collect. */
-  private async accept(p: Process, quantity: number): Promise<ActionResult<C>> {
+  /** Applies an answer to a start, a collect or a transfer. */
+  private async accept(p: Process, quantity: number, moved?: ReadyTransfer): Promise<ActionResult<C>> {
     const place = this.store.locationInvGuid;
     const rows = collectChanges(p, this.store.held);
     this.store.apply(p, this.backend.clock.now());
@@ -700,7 +700,7 @@ export class Save<C extends GameContract> {
       this.stale = true;
       return failed({ code: 'nothing_done', message: p.infoMsg ?? p.warnMsg ?? 'Nothing happened.' });
     }
-    return this.result(p, quantity, this.arrival(p, place), rows);
+    return this.result(p, quantity, this.arrival(p, place), rows, moved);
   }
 
   private results(processes: readonly Process[], before: Guid | undefined): ActionResult<C>[] {
@@ -798,7 +798,7 @@ export class Save<C extends GameContract> {
     };
   }
 
-  private result(p: Process, quantity: number, arrived?: Guid, all = collectChanges(p)): ActionResult<C> {
+  private result(p: Process, quantity: number, arrived?: Guid, all = collectChanges(p), moved?: ReadyTransfer): ActionResult<C> {
     const outcome = classifyProcess(p);
     const base = { quantity, processId: p.processGuid };
     if (outcome.kind === 'failed') {
@@ -806,7 +806,8 @@ export class Save<C extends GameContract> {
     }
     // The place counts its visits, which is nothing the player got.
     const rows = all.filter(row => row.inventoryGuid !== arrived);
-    const got = { changes: this.changes(rows), stories: this.storiesGot(rows), stats: this.statChanges(rows), finished: this.finished(rows) };
+    const changes = this.changes(moved ? withoutOtherSide(rows, moved) : rows);
+    const got = { changes, stories: this.storiesGot(rows), stats: this.statChanges(rows), finished: this.finished(rows) };
     const place = this.placeOf(arrived);
     const message = p.warnMsg ?? p.infoMsg;
     if (p.status === EntityStatus.Cancelled) {
@@ -974,16 +975,13 @@ export class Save<C extends GameContract> {
     this.starting.add(row.inventoryGuid);
     try {
       const answer = await this.backend.startProcess(request);
-      const outcome = transferOutcome(answer, ready);
-      if ('code' in outcome) {
+      const refused = transferRefusal(answer);
+      if (refused) {
         // Nothing moved, though the local check allowed it: what this page knows may be out of date.
         this.stale = true;
-        return failed(outcome);
+        return failed(refused);
       }
-      const result = await this.accept(answer, request.quantity);
-      if (result.status === 'failed') return result;
-      // The answer names rows on both sides of the move. Report it as the player sees it: what the bag gained or lost.
-      return { ...result, changes: [{ key: this.keyOfLevel.get(row.resourceLevelId), name: this.nameOf(row), delta: outcome.bagDelta }] };
+      return await this.accept(answer, request.quantity, ready);
     } catch (e) {
       return await this.refusedOrThrow(e);
     } finally {
