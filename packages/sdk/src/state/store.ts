@@ -4,7 +4,7 @@
 import { EntityStatus } from '../domain';
 import type { EndTurnResult, GameConfig, GameState, Guid, Inventory, InventoryChange, Process } from '../domain';
 import { buildConfigIndex, type ConfigIndex } from '../rules/config-index';
-import type { InventoryView } from '../rules/view';
+import { isLive, type InventoryView } from '../rules/view';
 import { applyChanges, compareInventory, modelFromState, replaceLocation, type InventoryModel } from './inventory-model';
 import { applyProcess } from './process-model';
 
@@ -85,11 +85,9 @@ export class SaveStore {
   /** The quantity a row has, for `collectChanges`. Read it before `apply`. */
   readonly held = (guid: Guid): number | undefined => this.row(guid)?.quantity;
 
-  /** Rows that match, in the server's order; not used-up ones, nor (Draft) buildings still under construction. */
+  /** Live rows that match, in the server's order. */
   rows(where: (i: Inventory) => boolean): Inventory[] {
-    return [...this.model.byGuid.values()]
-      .filter(i => i.status !== EntityStatus.Deleted && i.status !== EntityStatus.Draft && i.quantity !== 0 && where(i))
-      .sort(compareInventory);
+    return [...this.model.byGuid.values()].filter(i => isLive(i) && where(i)).sort(compareInventory);
   }
 
   setLocationInventory(rows: readonly Inventory[]): void {

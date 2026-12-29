@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 
 const dist = new URL('../dist/', import.meta.url);
-const budgets = { 'index.js': 19_000, 'rules.js': 8_000, 'multibit.global.js': 17_500 };
+const budgets = { 'index.js': 20_000, 'rules.js': 8_000, 'multibit.global.js': 17_500 };
 
 function bundle(file, seen = new Set()) {
   if (seen.has(file)) return seen;

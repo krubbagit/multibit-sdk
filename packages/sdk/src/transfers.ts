@@ -1,10 +1,11 @@
 // Moving something without a workflow: the row changes its parent. Everything that is decided about a move is here,
 // as pure functions; `Save` only sends the request and applies the answer.
 
-import { EntityStatus, FAILED_PROCESS_FALLBACK_MESSAGE, ProcessType, WorkflowType, newGuid } from './domain';
+import { EntityStatus, FAILED_PROCESS_FALLBACK_MESSAGE, ProcessType, ResourceType, WorkflowType, newGuid } from './domain';
 import type { Guid, Inventory, Process, StartProcessRequest } from './domain';
+import { hasSpace, isContainerContent, spaceNeeded, spaceUsed } from './rules/capacity';
 import type { ConfigIndex } from './rules/config-index';
-import type { InventoryView } from './rules/view';
+import { isLive, type InventoryView } from './rules/view';
 import type { Reason } from './save';
 
 export type TransferKind = 'pickUp' | 'drop';
@@ -31,6 +32,23 @@ export function isMovable(kind: TransferKind, row: Inventory, index: ConfigIndex
   return meta?.canTx === 1 && (kind === 'pickUp' || meta.noDrop !== 1);
 }
 
+/** Why the holder does not take it, by the engine's rules. */
+function refusedBy(holder: Inventory, row: Inventory, quantity: number, items: readonly Inventory[], index: ConfigIndex): Reason | undefined {
+  const typeOf = (i: Inventory): ResourceType | undefined => index.level(i.resourceLevelId)?.rscType;
+  const holds = (i: Inventory): boolean => {
+    const type = typeOf(i);
+    return i.parentInvGuid === row.inventoryGuid && i.quantity > 0 && i.status !== EntityStatus.Deleted && type !== undefined && isContainerContent(type);
+  };
+  if (typeOf(row) === ResourceType.Chest && items.some(holds)) {
+    return { code: 'container_not_empty', message: 'Empty it before picking it up.' };
+  }
+  const cap = index.level(holder.resourceLevelId)?.cap ?? 0;
+  const used = spaceUsed(holder.inventoryGuid, 'bag', items, index);
+  const needed = spaceNeeded(row, quantity, 'bag', index);
+  if (hasSpace(cap, used, needed)) return undefined;
+  return { code: 'no_space', message: `Not enough space: this needs ${needed}, and ${Math.max(0, cap - used)} is free.` };
+}
+
 /** Why the move cannot happen, or the request to send. */
 export function planTransfer(
   order: TransferOrder,
@@ -43,12 +61,17 @@ export function planTransfer(
   const { playerCharInvGuid, locationInvGuid } = view;
   const [from, to] = kind === 'pickUp' ? [locationInvGuid, playerCharInvGuid] : [playerCharInvGuid, locationInvGuid];
   const row = view.items.find(i => i.inventoryGuid === order.item);
-  if (!row || !from || !to || !locationInvGuid || row.parentInvGuid !== from || row.inShop || row.inventoryGuid === playerCharInvGuid) {
+  if (!row || !isLive(row) || !from || !to || !locationInvGuid || row.parentInvGuid !== from || row.inShop || row.inventoryGuid === playerCharInvGuid) {
     return { code: 'target_missing', message: NOT_THERE[kind] };
   }
   if (!isMovable(kind, row, index)) return { code: 'not_movable', message: `${nameOf(row)} ${NOT_MOVABLE[kind]}.` };
-  const quantity = order.quantity ?? Math.max(1, row.quantity);
+  // A negative quantity is unlimited stock, which the server never moves.
+  if (row.quantity < 0) return { code: 'none_left', message: 'There is none of this item left.' };
+  const quantity = order.quantity ?? row.quantity;
   if (quantity > row.quantity) return { code: 'quantity_out_of_range', message: `There are only ${row.quantity}.` };
+  const holder = kind === 'pickUp' ? view.items.find(i => i.inventoryGuid === to) : undefined; // a place has no limit
+  const refused = holder && refusedBy(holder, row, quantity, view.items, index);
+  if (refused) return refused;
   return {
     row,
     request: {

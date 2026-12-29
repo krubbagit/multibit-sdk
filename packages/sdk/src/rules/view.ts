@@ -1,6 +1,7 @@
 // The inventory snapshot every rule reads. The store produces one from
 // its read model. Rules never hold state of their own.
 
+import { EntityStatus } from '../domain';
 import type { Guid, Inventory, Process } from '../domain';
 
 /** Where an inventory row lives, from its parent. */
@@ -21,3 +22,7 @@ export function scopeOf(parentInvGuid: Guid | undefined, playerCharInvGuid: Guid
   if (parentInvGuid === undefined) return 'global';
   return parentInvGuid === playerCharInvGuid ? 'player' : 'location';
 }
+
+/** Not used up, and not (Draft) a building still under construction. */
+export const isLive = (i: Inventory): boolean =>
+  i.quantity !== 0 && i.status !== EntityStatus.Deleted && i.status !== EntityStatus.Draft;

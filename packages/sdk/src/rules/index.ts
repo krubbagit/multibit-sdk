@@ -7,3 +7,4 @@ export * from './cooldown';
 export * from './affordability';
 export * from './lists';
 export * from './process-timing';
+export * from './capacity';

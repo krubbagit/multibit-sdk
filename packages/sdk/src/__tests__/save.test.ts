@@ -174,6 +174,17 @@ describe('pick up and drop', () => {
     expect(w.backend.calls).not.toContain('startProcess');
   });
 
+  it('refuses before any request what the bag has no room for, and a chest that is not empty', async () => {
+    const crate = inv({ inventoryGuid: 'crate', resourceLevelId: CRATE, rscType: ResourceType.Chest, parentInvGuid: LOC });
+    const inCrate = inv({ resourceLevelId: L579.lumber, parentInvGuid: 'crate' });
+    const full = inv({ resourceLevelId: L579.lumber, quantity: 20, parentInvGuid: PLAYER });
+    const filled = world({ config: addChests, extra: [crate, inCrate] });
+    expect((await (await filled.saves.new()).pickUp('crate')).reason?.code).toBe('container_not_empty');
+    const noRoom = world({ config: addChests, extra: [crate, full] });
+    expect((await (await noRoom.saves.new()).pickUp('crate')).reason?.code).toBe('no_space');
+    expect([...filled.backend.calls, ...noRoom.backend.calls]).not.toContain('startProcess');
+  });
+
   it('reports each move by itself when two of the same thing move at once', async () => {
     const axes = ['axe-a', 'axe-b'].map(inventoryGuid =>
       inv({ inventoryGuid, resourceLevelId: L579.axe1, rscType: ResourceType.Gear, parentInvGuid: LOC }),

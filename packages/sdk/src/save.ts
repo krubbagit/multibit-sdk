@@ -13,7 +13,7 @@ import { buyList, sellList } from './rules/lists';
 import { completionRequest, effectiveTotals, processProgress, requiresUnpack, workflowOf } from './rules/process-timing';
 import { requirementLines } from './rules/requirement-message';
 import { effectiveTags, missingRequirements } from './rules/requirements';
-import { scopeOf } from './rules/view';
+import { isLive, scopeOf } from './rules/view';
 import { buildStartRequest } from './start-request';
 import { SaveStore, collectChanges, placeAfter } from './state/store';
 import { isMovable, planTransfer, transferOutcome, type TransferKind } from './transfers';
@@ -304,7 +304,7 @@ export class Save<C extends GameContract> {
         from: 'save',
         ...(row.fullImgPath ? { imageUrl: row.fullImgPath } : {}),
         items: items
-          .filter(i => i.parentInvGuid === guid && i.inventoryGuid !== this.store.playerCharInvGuid && isThere(i))
+          .filter(i => i.parentInvGuid === guid && i.inventoryGuid !== this.store.playerCharInvGuid && !i.inShop && isLive(i))
           .map(i => this.look(i)),
       };
     }
@@ -986,10 +986,6 @@ export class Save<C extends GameContract> {
 
 /** The server marks unlimited stock with a negative quantity. */
 const amount = (i: { quantity: number }): number => (i.quantity < 0 ? Infinity : i.quantity);
-
-/** Not used up, for sale, or still being built. */
-const isThere = (i: Inventory): boolean =>
-  i.quantity !== 0 && !i.inShop && i.status !== EntityStatus.Deleted && i.status !== EntityStatus.Draft;
 
 /** What can be finished and stays in the save as a row. */
 const FINISHABLE: readonly ResourceType[] = [ResourceType.Quest, ResourceType.Achievement, ResourceType.Enemy];
