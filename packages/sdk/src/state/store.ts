@@ -54,6 +54,8 @@ interface SnapshotData {
   readonly locationInvGuid: Guid | undefined;
   readonly currentTurn: number;
   readonly isTurnBased: boolean;
+  /** What lies at the places the player has walked out of ahead of the answer, by place. Always empty in what is confirmed. */
+  readonly left: ReadonlyMap<Guid, readonly Inventory[]>;
 }
 
 /** The save at one moment. It never changes: an answer makes a new one. */
@@ -65,6 +67,7 @@ export class Snapshot implements InventoryView {
   readonly locationInvGuid: Guid | undefined;
   readonly currentTurn: number;
   readonly isTurnBased: boolean;
+  readonly left: ReadonlyMap<Guid, readonly Inventory[]>;
   readonly items: readonly Inventory[];
 
   constructor(data: SnapshotData) {
@@ -75,6 +78,7 @@ export class Snapshot implements InventoryView {
     this.locationInvGuid = data.locationInvGuid;
     this.currentTurn = data.currentTurn;
     this.isTurnBased = data.isTurnBased;
+    this.left = data.left;
     this.items = [...data.byGuid.values()];
   }
 
@@ -111,6 +115,7 @@ export const looksSame = (a: Snapshot, b: Snapshot): boolean =>
   a.locationInvGuid === b.locationInvGuid &&
   a.currentTurn === b.currentTurn &&
   same(timers(a), timers(b)) &&
+  same([...a.left], [...b.left]) &&
   a.items.length === b.items.length &&
   a.items.every(i => same(i, b.row(i.inventoryGuid)));
 
@@ -142,6 +147,7 @@ export class SaveStore {
       locationInvGuid: byGuid.get(playerCharInvGuid)?.parentInvGuid ?? state.startLocInvGuid,
       currentTurn: state.currentTurn,
       isTurnBased: this.index.config.isTurnBased,
+      left: new Map(),
     });
   }
 

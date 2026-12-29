@@ -45,7 +45,7 @@ export function server(overrides: Routes = {}) {
     const call = { url: String(input), method: init?.method ?? 'GET', headers, body: init?.body as string | undefined };
     const route = `${call.method} ${call.url.replace(BASE, '')}`;
     calls.push({ ...call, route });
-    const handler = routes[route];
+    const handler = routes[route] ?? routes[route.replace(/[^/]+$/, '*')];
     if (!handler) throw new Error(`no route ${route}`);
     return handler(call);
   }) as typeof fetch;

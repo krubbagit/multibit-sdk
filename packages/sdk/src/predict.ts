@@ -5,6 +5,7 @@ import { EntityStatus, ResourceType, SpecType, WhichInventory, WorkflowType } fr
 import type { Guid, Inventory, Process, StartProcessRequest, WorkflowDef } from './domain';
 import { isPlaced } from './placement';
 import type { ConfigIndex } from './rules/config-index';
+import { lyingAt } from './state/inventory-model';
 import { specParentInvGuid } from './rules/requirements';
 import type { Snapshot } from './state/store';
 import type { ReadyTransfer } from './transfers';
@@ -46,6 +47,21 @@ export function predictTransfer(at: Snapshot, { row, request }: ReadyTransfer, i
     take(byGuid, row, quantity);
   }
   return at.with({ byGuid });
+}
+
+/**
+ * The player walks into a place. What they carry comes along, and so do foes in a fight. `known` is what lies there as far
+ * as that was read. Something in it that the player carries by now stays with them.
+ */
+export function predictEnter(at: Snapshot, place: Inventory, known: readonly Inventory[] = []): Snapshot {
+  const { playerCharInvGuid: me, locationInvGuid: from = '' } = at;
+  const to = place.inventoryGuid;
+  const left = new Map(at.left).set(from, lyingAt(at, from, me));
+  const items = left.get(to) ?? known;
+  left.delete(to);
+  const byGuid = new Map(at.byGuid).set(to, at.row(to) ?? place).set(me, { ...(at.row(me) as Inventory), parentInvGuid: to });
+  const carried = at.with({ byGuid, locationInvGuid: to, left }).withPlace([]);
+  return carried.with({ byGuid: new Map([...items.map(i => [i.inventoryGuid, i] as const), ...carried.byGuid]) });
 }
 
 /**

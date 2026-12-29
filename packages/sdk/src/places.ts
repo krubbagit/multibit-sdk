@@ -37,6 +37,8 @@ export class Places {
   readonly mapOf = new Map<number, number>();
   private maps: readonly number[] | undefined;
   private everything: Promise<readonly PlaceNode[]> | undefined;
+  /** What `all` gave, once it did. */
+  list: readonly PlaceNode[] | undefined;
   /** Maps whose places in `nodes` are up to date. */
   private readonly current = new Set<number>();
 
@@ -96,8 +98,15 @@ export class Places {
    * Reads ahead as `mode` says, one place after another. A place that cannot be read is skipped, and is tried again
    * after the next arrival.
    * @param targets ids of the nodes the current place leads to
+   * @param node that of the current place, in a 3D game: a map whose rows are new is read again there in every mode, so that
+   * the next step on it can be shown at once
    */
-  async prefetch(here: Guid, targets: readonly number[], isOpen: () => boolean): Promise<void> {
+  async prefetch(here: Guid, targets: readonly number[], isOpen: () => boolean, node?: number): Promise<void> {
+    const attempt = async (step: () => Promise<unknown>): Promise<void> => {
+      if (isOpen()) await step().catch(() => undefined);
+    };
+    const map = this.mapOf.get(node ?? -1);
+    if (map !== undefined && this.nodeOf(here) === undefined) await attempt(() => this.readMap(map));
     if (this.mode === 'lazy') return;
     // The server makes the rows of a whole map when the player first enters it. So when this place had none before,
     // its neighbours have some now.
@@ -108,9 +117,6 @@ export class Places {
         this.current.delete(this.mapOf.get(id) as number);
       }
     }
-    const attempt = async (step: () => Promise<unknown>): Promise<void> => {
-      if (isOpen()) await step().catch(() => undefined);
-    };
     if (this.mode === 'all') {
       await attempt(async () => (this.maps ??= await this.backend.mapsOfGame(this.gameId)));
       for (const map of this.maps ?? []) {
@@ -143,12 +149,17 @@ export class Places {
     const read = async (): Promise<readonly PlaceNode[]> => {
       this.maps ??= await this.backend.mapsOfGame(this.gameId);
       check();
-      return (await Promise.all(this.maps.map(map => this.readMap(map, check)))).flat();
+      return (this.list = (await Promise.all(this.maps.map(map => this.readMap(map, check)))).flat());
     };
     return (this.everything ??= read().catch((e: unknown) => {
       this.everything = undefined;
       throw e;
     }));
+  }
+
+  /** The row of a place, when the save had one as its map was read. */
+  rowOf(node: number): Inventory | undefined {
+    return this.nodes.get(node)?.inventory;
   }
 
   /** The place that a row is, when a read of its map told. */

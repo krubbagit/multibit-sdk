@@ -1,6 +1,6 @@
 // A server for tests of a whole 3D game. It follows the text of the contract with the engine (E-7 to E-11), not the SDK: it
 // rounds, merges and turns by its own code.
-import { createClient } from '../client';
+import { createClient, type ClientOptions } from '../client';
 import { generateContract } from '../contract/generate';
 import type { GameContract } from '../contract/types';
 import type { ActionResult, Rollback, Save } from '../index';
@@ -8,22 +8,20 @@ import { L579, LOC, PLAYER } from '../rules/__tests__/helpers';
 import { memoryStorage } from '../storage';
 import { game579Raw, game579Scenes } from './config-fixtures';
 import { jsonResponse, type RecordedCall } from './fake-fetch';
-import { BASE, data, server, wireSave } from './fake-server';
-
-export const contract: GameContract = generateContract(game579Raw, game579Scenes);
-export const OVERLOOK = 'overlook-guid';
-export const OVERLOOK_LEVEL = contract.resources.overlook.levels[0].id;
-export const CRATE = 90001;
-export const NODES = { [LOC]: 5341, [OVERLOOK]: 5342 };
-/** The Overlook is turned by 90 degrees, as in the test value of the contract. */
-export const layout = [
-  { locationNodeId: NODES[LOC], nodeType: 2, resourceId: contract.places.startLocation.resourceId },
-  { locationNodeId: NODES[OVERLOOK], nodeType: 2, resourceId: contract.places.overlook.resourceId, originX: 10, originY: 20, originZ: 0, yaw: 90 },
-];
+import { BASE, data, server, wireSave, type Routes } from './fake-server';
 
 export type Row = Record<string, any>;
 
-/** Game 579: wood and stone are stacks that can be moved, the axe is one thing with an id for good, and there is a Crate. */
+export const [CRATE, FLASK, KILN, GHOUL] = [90001, 90002, 90003, 90004];
+const action = (workflowGuid: string, workflowType: number, workflowSpecs: Row[] = [], durationSecs = 0): Row => ({
+  workflowGuid, workflowType, name: workflowGuid, status: 2, durationSecs, durationTurns: 0, cooldown: 0, autoAward: true, workflowSpecs,
+});
+const makesWoodHere = [{ specType: 7, resourceLevelId: L579.wood, quantity: 1, whichInv: 3, chance: 100 }];
+
+/**
+ * Game 579: wood and stone are stacks that can be moved, the axe is one thing with an id for good, and there is a Crate. A
+ * Flask that is carried makes wood at the place, a Kiln does so after 5 seconds, and there is a Ghoul to fight.
+ */
 export function rules(is3d: boolean): Row {
   const raw = structuredClone(game579Raw) as Row;
   if (is3d) raw.is3d = true;
@@ -35,8 +33,29 @@ export function rules(is3d: boolean): Row {
     resourceId: CRATE, name: 'Crate', rscType: 22, isUnique: true, status: 2, meta: '{}',
     resourceLevels: [{ resourceLevelId: CRATE, resourceId: CRATE, level: 1, cap: 50, status: 2 }],
   });
+  for (const [id, name, rscType, workflows] of [
+    [FLASK, 'Flask', 3, [action('brew', 1, makesWoodHere)]],
+    [KILN, 'Kiln', 23, [action('fire', 1, makesWoodHere, 5)]],
+    [GHOUL, 'Ghoul', 9, [action('attack', 44), action('bite', 43)]],
+  ] as const) {
+    raw.resources.push({ resourceId: id, name, rscType, isUnique: true, status: 2, meta: '{}', resourceLevels: [{ resourceLevelId: id, resourceId: id, level: 1, status: 2, workflows }] });
+  }
   return raw;
 }
+
+export const contract: GameContract = generateContract(rules(false), game579Scenes);
+export const [OVERLOOK, LAB, CELLAR, FAR, FAR_END] = ['overlook-guid', 'lab-guid', 'cellar-guid', 'far-guid', 'far-end-guid'];
+export const NODES: Record<string, number> = { [LOC]: 5341, [OVERLOOK]: 5342, [LAB]: 5343, [CELLAR]: 5344, [FAR]: 5351, [FAR_END]: 5352 };
+const mapOf = (guid: string): number => (NODES[guid] > 5350 ? 8 : 7);
+/** Which places one can walk between. All but the Overlook are the same location. */
+const CONNECTED = [[LOC, LAB], [OVERLOOK, LAB], [LAB, CELLAR], [LOC, FAR], [FAR, FAR_END]];
+/** The Overlook is turned by 90 degrees, as in the test value of the contract. */
+const layout: Row[] = Object.entries(NODES).map(([guid, locationNodeId]) => ({
+  locationNodeId, nodeType: 2, name: guid === LOC || guid === OVERLOOK ? undefined : guid,
+  ...(guid === OVERLOOK
+    ? { resourceId: contract.places.overlook.resourceId, originX: 10, originY: 20, originZ: 0, yaw: 90 }
+    : { resourceId: contract.places.startLocation.resourceId }),
+}));
 
 export const thing = (inventoryGuid: string, resourceLevelId: number, more: Row = {}): Row => ({ inventoryGuid, resourceLevelId, quantity: 1, status: 2, parentInvGuid: LOC, x: null, y: null, ...more });
 export const wood = (guid: string, quantity: number, more: Row = {}): Row => thing(guid, L579.wood, { quantity, rscType: 20, ...more });
@@ -59,6 +78,14 @@ export class World {
   isOld = false;
   /** Requests as they arrived, moves only. */
   readonly moves: Row[] = [];
+  /** Entries that took the player somewhere: from, to. */
+  readonly entered: [string, string][] = [];
+  /** How often the player came to each place. The server has the rows of a map once the player has been on it. */
+  readonly visits: Record<string, number> = { [LOC]: 1 };
+  /** Actions that take time and run. */
+  readonly running = new Map<string, Row>();
+  /** The next bite beats the player, who wakes in the Cellar. The Ghoul stays where the fight was. */
+  isDeadly = false;
   /** Numbers the server had to round. */
   rounded = 0;
   private made = 0;
@@ -69,6 +96,79 @@ export class World {
 
   player = (): Row => ({ inventoryGuid: PLAYER, resourceLevelId: L579.frono, rscType: 7, quantity: 1, parentInvGuid: this.place, x: null, y: null });
   at = (guid: string): Row[] => [...this.rows.values()].filter(r => r.parentInvGuid === guid || this.rows.get(r.parentInvGuid)?.parentInvGuid === guid);
+
+  placeRow = (guid: string): Row => ({
+    inventoryGuid: guid, resourceLevelId: guid === OVERLOOK ? contract.resources.overlook.levels[0].id : L579.startLocation,
+    rscType: 13, quantity: this.visits[guid] ?? 1, nodeId: NODES[guid], x: null, y: null,
+  });
+  /** The rows of places that the save has. */
+  placeRows = (): Row[] => Object.keys(NODES).filter(guid => this.hasRows(guid)).map(this.placeRow);
+  nodesOf = (map: number): Row[] =>
+    Object.keys(NODES).flatMap((guid, i) => (mapOf(guid) === map ? [{ ...layout[i], ...(this.hasRows(guid) && { invItem: this.placeRow(guid) }) }] : []));
+  private hasRows = (guid: string): boolean => Object.keys(this.visits).some(seen => mapOf(seen) === mapOf(guid));
+
+  /** The player comes to a place; as a test calls it, by another tab. */
+  goTo(guid: string): Row[] {
+    this.place = guid;
+    this.visits[guid] = (this.visits[guid] ?? 0) + 1;
+    return [{ ...this.placeRow(guid), qtyChg: 1 }, this.player()];
+  }
+
+  /** One wood more that lies there. */
+  private makeWood(place: string): Row {
+    const row = this.at(place).find(r => r.parentInvGuid === place && r.resourceLevelId === L579.wood && r.quantity > 0 && r.x === null)
+      ?? wood(`server-${++this.made}`, 0, { parentInvGuid: place });
+    const now: Row = { ...row, quantity: row.quantity + 1 };
+    this.rows.set(now.inventoryGuid, now);
+    return { ...now, qtyChg: 1 };
+  }
+
+  /** An action that takes time ends: wood for a stone that lies there, wherever the player is. */
+  finish(guid: string): Row | undefined {
+    const process = this.running.get(guid);
+    if (!process) return undefined;
+    this.running.delete(guid);
+    const { locationInvGuid: place } = process;
+    const fuel = this.at(place).find(r => r.parentInvGuid === place && r.resourceLevelId === L579.stone && r.quantity > 0);
+    const left: Row | undefined = fuel && { ...fuel, quantity: fuel.quantity - 1 };
+    if (left) this.rows.set(left.inventoryGuid, left);
+    return { ...process, status: 5, affectedInventory: [this.makeWood(place), ...(left ? [{ ...left, qtyChg: -1 }] : [])] };
+  }
+
+  /** What E-11.3 says about walking into a place. A string is the code of a refusal. */
+  private enter({ targetNodeId, locationInvGuid, playerInvGuid }: Row): Row[] | string {
+    const to = Object.keys(NODES).find(guid => NODES[guid] === targetNodeId);
+    if (playerInvGuid !== PLAYER) return 'not_the_player';
+    if (!to) return 'place_not_found';
+    if (to === this.place) return [{ ...this.placeRow(to), qtyChg: 0 }, { ...this.player(), qtyChg: 0 }];
+    if (locationInvGuid !== this.place) return 'not_at_place';
+    if (!CONNECTED.some(pair => pair.includes(to) && pair.includes(this.place))) return 'place_not_connected';
+    this.entered.push([this.place, to]);
+    return this.goTo(to);
+  }
+
+  /** The start of an action, or undefined for one this server does not have. */
+  private act({ workflowGuid, targetInvGuid, locationInvGuid }: Row): Row[] | undefined {
+    const foe = [...this.rows.values()].find(r => r.rscType === 9);
+    switch (workflowGuid) {
+      case 'brew':
+        return [this.makeWood(locationInvGuid)];
+      case 'attack': {
+        if (foe?.inventoryGuid !== targetInvGuid || foe?.parentInvGuid !== this.place) return undefined;
+        this.rows.set(targetInvGuid, { ...foe, parentInvGuid: PLAYER });
+        return [{ ...foe, parentInvGuid: PLAYER, qtyChg: 1 }];
+      }
+      case 'bite': {
+        if (!this.isDeadly || !foe) return [];
+        this.isDeadly = false;
+        const [before, after] = [{ ...this.player(), quantity: 0, qtyChg: -1 }, { ...foe, parentInvGuid: this.place }];
+        this.rows.set(foe.inventoryGuid, after);
+        return [before, { ...this.goTo(CELLAR)[1], qtyChg: 1 }, after]; // without the row of the place
+      }
+      default:
+        return undefined;
+    }
+  }
 
   /** A place the player is not in, or a chest that stands there. */
   private isElsewhere(guid: string): boolean {
@@ -90,12 +190,12 @@ export class World {
     return Math.abs(turn) < 0.5 ? undefined : this.round(turn, 2);
   }
 
-  /** The answer, or undefined when it fails while saving. */
+  /** The answer, or undefined when it fails while saving. `refused` is the code of a 400. */
   process(body: Row): Row | undefined {
     const known = this.answered.get(body.processGuid);
     if (known) return known;
     const isRepeat = this.saved.has(body.processGuid);
-    if (isRepeat && !this.isOld) return { ...this.saved.get(body.processGuid), status: 5, affectedInventory: [], replayed: true };
+    if (isRepeat && !this.isOld) return { ...this.saved.get(body.processGuid), status: this.running.has(body.processGuid) ? 2 : 5, affectedInventory: [], replayed: true };
     const no = (errCode: string): Row => ({ ...body, status: 6, errCode, errMsg: `${errCode}.` });
     const done = (...affectedInventory: Row[]): Row => {
       const answer = { ...body, status: 5, affectedInventory: affectedInventory.map(r => JSON.parse(JSON.stringify(r))) };
@@ -106,8 +206,23 @@ export class World {
     const row = this.rows.get(body.targetInvGuid);
     if (row?.rscType === 24) {
       if (isRepeat) return undefined;
-      this.place = this.place === LOC ? OVERLOOK : LOC;
-      return done({ ...places[this.place], qtyChg: 1 }, this.player());
+      return done(...this.goTo(this.place === LOC ? OVERLOOK : LOC));
+    }
+    if (body.procType === 0) {
+      if (isRepeat) return { refused: 'no' };
+      if (body.workflowType === 8) {
+        const rows = this.enter(body);
+        return typeof rows === 'string' ? { refused: rows } : done(...rows);
+      }
+      if (body.workflowGuid === 'fire') {
+        const process = { ...body, status: 2, affectedInventory: [] };
+        this.running.set(body.processGuid, process);
+        this.saved.set(body.processGuid, body);
+        this.answered.set(body.processGuid, process);
+        return process;
+      }
+      const rows = this.act(body);
+      return rows ? done(...rows) : { refused: 'no' };
     }
     this.moves.push(body);
     const { destParentInvGuid: to, quantity, locX, locY, locZ = 0, locRot, unplace } = body;
@@ -139,10 +254,6 @@ export class World {
   }
 }
 
-export const places: Record<string, Row> = {
-  [LOC]: { inventoryGuid: LOC, resourceLevelId: L579.startLocation, rscType: 13, quantity: 1, nodeId: NODES[LOC], x: null, y: null },
-  [OVERLOOK]: { inventoryGuid: OVERLOOK, resourceLevelId: OVERLOOK_LEVEL, rscType: 13, quantity: 1, nodeId: NODES[OVERLOOK], x: null, y: null },
-};
 export const nav = (inventoryGuid: string, parentInvGuid: string): Row => thing(inventoryGuid, L579.toOverlook, { rscType: 24, parentInvGuid, x: 1, y: 1 });
 
 /** Decides what becomes of a request: `act` lets the server do it and gives the answer. */
@@ -152,7 +263,13 @@ export const offline = (): never => {
 };
 export const lost: Fate = act => (act(), offline());
 
-export async function open(rows: Row[] = [], { is3d = true, optimistic = false } = {}) {
+interface OpenOptions extends Pick<ClientOptions<GameContract>, 'places' | 'optimistic'> {
+  is3d?: boolean;
+  /** Instead of what the server does by itself. */
+  routes?: (world: () => World) => Routes;
+}
+
+export async function open(rows: Row[] = [], { is3d = true, optimistic = false, places, routes = () => ({}) }: OpenOptions = {}) {
   const world = new World([nav('go', LOC), nav('back', OVERLOOK), thing('gold', L579.gold, { quantity: 99, rscType: 1, ...inBag }), ...rows], is3d);
   /** For the next requests, in order; the server just answers the others. */
   const fates: Fate[] = [];
@@ -161,26 +278,35 @@ export async function open(rows: Row[] = [], { is3d = true, optimistic = false }
   const s = server({
     'GET /GameConfig/579': () => data(rules(is3d)),
     'GET /GameState/latestForGame/579': () => data(1),
-    'GET /GameState/1': read(() => ({ ...wireSave(1), inventory: [...Object.values(places), world.player(), wireSave(1).inventory.find(i => i.inShop), ...world.at(PLAYER)] })),
+    'GET /GameState/1': read(() => ({ ...wireSave(1), inventory: [...world.placeRows(), world.player(), wireSave(1).inventory.find(i => i.inShop), ...world.at(PLAYER)], processes: [...world.running.values()] })),
     'GET /Processes/updateProcesses': () => data([]),
-    'GET /LocationMaps/forGame/579': () => data([{ locationMapId: 7 }]),
-    'GET /LocationNodes/forMap/7': () => data(layout),
+    'GET /LocationMaps/forGame/579': () => data([{ locationMapId: 7 }, { locationMapId: 8 }]),
+    'GET /LocationNodes/forMap/7': read(() => world.nodesOf(7)),
+    'GET /LocationNodes/forMap/8': read(() => world.nodesOf(8)),
     ...Object.fromEntries(Object.keys(NODES).flatMap(guid => [
       [`GET /Inventories/forLocation/${guid}`, read(() => world.at(guid))],
       ...['Stories', 'LocationStories'].map(what => [`GET /${what}/forLocation/${guid}`, () => data([])]),
     ])),
     'POST /Processes': (call: RecordedCall) => {
       const body = JSON.parse(call.body ?? '');
-      // A start of a workflow that is no trip: this server has none.
       const act = (): Response => {
-        if (body.procType !== 1 && world.rows.get(body.targetInvGuid)?.rscType !== 24) return jsonResponse(400, { message: 'No.', code: 'no' });
         const answer = world.process(body);
+        if (answer?.refused) return jsonResponse(400, { message: `Failed to execute Process: ${answer.refused}`, code: answer.refused });
         return answer ? data(answer) : jsonResponse(400, {});
       };
       return (fates.shift() ?? control.always ?? (go => go()))(act, body);
     },
+    'PUT /Processes/*': (call: RecordedCall) => {
+      const body = JSON.parse(call.body ?? '');
+      const act = (): Response => {
+        const answer = world.finish(body.processGuid);
+        return answer ? data(answer) : jsonResponse(400, { message: 'No.', code: 'no' });
+      };
+      return (control.always ?? (go => go()))(act, body);
+    },
+    ...routes(() => world),
   });
-  const client = createClient({ contract, baseUrl: BASE, storage: memoryStorage(), fetch: s.impl, optimistic });
+  const client = createClient({ contract, baseUrl: BASE, storage: memoryStorage(), fetch: s.impl, optimistic, ...(places && { places }) });
   await client.players.guest();
   const save: Save<GameContract> = await client.saves.latestOrNew();
   const undone: Rollback[] = [];

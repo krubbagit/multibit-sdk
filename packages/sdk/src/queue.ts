@@ -20,6 +20,8 @@ export interface Step<R, A = unknown> {
 export interface Command<S, R, N extends Reason = never> {
   /** The same thing must not be asked for twice at once: see `holds`. */
   readonly lock?: string;
+  /** Where the player says they walk to: see `walks`. */
+  readonly to?: string;
   /** Checks the call against a state. Pure: it can be asked more than once, and only what it gives at its turn is sent. */
   plan(at: S): Step<R> | N;
   /**
@@ -61,6 +63,11 @@ export class CommandQueue<S> {
   /** Calls that are not over, the one on its way included. */
   get size(): number {
     return this.entries.length;
+  }
+
+  /** The calls with a `to` that are not over, in order, without those that are refused already. */
+  get walks(): readonly Command<S, any, Reason>[] {
+    return this.entries.filter(e => e.command.to !== undefined && !e.refused).map(e => e.command);
   }
 
   holds(lock: string): boolean {

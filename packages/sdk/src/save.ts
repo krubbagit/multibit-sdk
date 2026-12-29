@@ -1,14 +1,14 @@
 // One open save, in the terms a front end uses: actions, items and processes by contract key.
 
 import type { ActionKey, GameContract, NavKey, PlaceKey, ResourceKey, SlotKey, StatKey, StoryKey } from './contract/types';
-import { EntityStatus, ProcessType, ResourceType, SpecType, WorkflowType, classifyProcess, newGuid } from './domain';
-import type { GameConfig, GameState, Guid, Inventory, InventoryChange, Process, ResourceTagDef, WorkflowDef } from './domain';
+import { EntityStatus, NULL_GUID, ProcessType, ResourceType, SpecType, WorkflowType, classifyProcess, newGuid } from './domain';
+import type { GameConfig, GameState, Guid, Inventory, InventoryChange, PlaceNode, Process, ResourceTagDef, WorkflowDef } from './domain';
 import { NOT_CARRIED, canEquip, planEquip, planUnequip, predictSlot, slotsOf, wornIn, type ReadySlot } from './equipment';
 import { BackendError, type BackendErrorKind } from './errors';
 import { placementOf, pointOf, standsAt, type Frame, type Placement, type Spot } from './placement';
 import { Places, type PlaceLoading } from './places';
 import type { GameBackend } from './port';
-import { predictRun, predictTransfer } from './predict';
+import { predictEnter, predictRun, predictTransfer } from './predict';
 import { CommandQueue, type Command, type Step } from './queue';
 import { affordableExecutions } from './rules/affordability';
 import { spaceUsed } from './rules/capacity';
@@ -270,13 +270,13 @@ export interface SaveChange {
 
 /** Only with `optimistic`: a call that was accepted and then did not happen. */
 export interface Rollback {
-  readonly call: 'run' | TransferKind | 'equip' | 'unequip';
-  /** The action key or the item id the call was given. */
+  readonly call: 'run' | 'enterPlace' | TransferKind | 'equip' | 'unequip';
+  /** The action key or the item id the call was given, or the `id` of the place. */
   readonly subject: string;
   /**
    * As in the result; for a call that threw, `code` is that of the error, or its `kind`. With `unconfirmed` an answer was
-   * lost and it is not known whether the call happened, so do not repeat it without asking the player. Only `equip`,
-   * `unequip`, `move` and `unplace` are safe to repeat.
+   * lost and it is not known whether the call happened, so do not repeat it without asking the player. Only `enterPlace`,
+   * `equip`, `unequip`, `move` and `unplace` are safe to repeat.
    */
   readonly reason: Reason;
 }
@@ -326,6 +326,8 @@ const PLACE_CHANGED: Reason = { code: 'place_changed', message: 'You are somewhe
 /** What the SDK says itself for a code of the server, whose text for these is not one for players. */
 const REASONS = new Map<string, Reason>([
   ['not_at_place', PLACE_CHANGED],
+  ['place_not_connected', { code: 'place_not_connected', message: 'There is no way there from here.' }],
+  ['place_not_found', { code: 'place_not_found', message: 'That place is not there any more.' }],
   ['process_failed', { code: 'process_failed', message: 'This was started and went wrong. See what you have now.' }],
 ]);
 const UNCONFIRMED: Reason = { code: 'unconfirmed', message: 'The connection was lost, so it is not known whether this happened.' };
@@ -444,7 +446,10 @@ export class Save<C extends GameContract> {
   async layout(): Promise<readonly PlaceLayout<C>[]> {
     this.assertOpen();
     if (!this.is3d) return [];
-    const nodes = await this.places.all(() => this.assertOpen());
+    return this.layoutOf(await this.places.all(() => this.assertOpen()));
+  }
+
+  private layoutOf(nodes: readonly PlaceNode[]): PlaceLayout<C>[] {
     const { index, shown } = this.store;
     return nodes.map(({ nodeId, resourceId = -1, name, inventory, origin, yaw, size }) => {
       const row = shown.items.find(i => i.nodeId === nodeId) ?? inventory;
@@ -491,9 +496,10 @@ export class Save<C extends GameContract> {
    */
   peek(place: PlaceKey<C> | Place<C>): PlacePreview<C> | undefined {
     const { shown } = this.store;
-    const wanted: { readonly id?: string; readonly key?: string } = typeof place === 'string' ? { key: place } : place;
-    const isWanted = (id: string | undefined, key: string | undefined): boolean => (wanted.id ? id === wanted.id : !!key && key === wanted.key);
-    for (const [guid, { row = shown.row(guid), items }] of this.places.known) {
+    const isWanted = matching(place);
+    const { known } = this.places;
+    for (const guid of new Set([...known.keys(), ...shown.left.keys(), shown.locationInvGuid ?? ''])) {
+      const { row = shown.row(guid), items = [] } = known.get(guid) ?? {};
       if (!row) continue;
       const key = this.keyOfLevel.get(row.resourceLevelId) as string as PlaceKey<C> | undefined;
       const id = this.placeId(row);
@@ -504,7 +510,7 @@ export class Save<C extends GameContract> {
         name: this.nameOf(row),
         from: 'save',
         ...(row.fullImgPath ? { imageUrl: row.fullImgPath } : {}),
-        items: (guid === shown.locationInvGuid ? shown.items : items)
+        items: (guid === shown.locationInvGuid ? shown.items : (shown.left.get(guid) ?? items))
           .filter(i => i.parentInvGuid === guid && i.inventoryGuid !== shown.playerCharInvGuid && !i.inShop && isLive(i))
           .map(i => ({ id: i.inventoryGuid, ...this.look(i), ...this.standing(i) })),
       };
@@ -578,6 +584,62 @@ export class Save<C extends GameContract> {
     });
   }
 
+  /**
+   * Tells the game that the player has walked into another place, in a 3D game: an entry of `layout()`, or its key when no
+   * other place has that. `layout()` must have been read. With `optimistic` the place is shown at once when it is known. Being
+   * there already is a success. The game refuses a place that is not connected. Safe to call again after an error.
+   */
+  enterPlace(place: PlaceKey<C> | Place<C>): Promise<ActionResult<C>> {
+    return attempt(() => {
+      if (!this.is3d) throw new BackendError('precondition', 'This is not a 3D game.');
+      const { list } = this.places;
+      if (!list) throw new BackendError('precondition', 'Read `layout()` before the player walks.');
+      const isWanted = matching(place);
+      const [found, other] = this.layoutOf(list).filter(p => isWanted(p.id, p.key));
+      if (!found) throw new BackendError('precondition', 'That place is not in `layout()`.');
+      if (other) throw new BackendError('precondition', `More than one place is "${found.key}". Pass an entry of \`layout()\`.`);
+      const { id } = found;
+      const guid = newGuid();
+      // A step goes on from the one before it, which need not be shown.
+      const before = this.queue.walks[this.queue.walks.length - 1];
+      const from = before ? before.to : this.place?.id;
+      return this.submit(at => this.planEnter(id, from, before, at, guid), undefined, ['enterPlace', id], id);
+    });
+  }
+
+  private planEnter(id: string, from: string | undefined, before: unknown, at: Snapshot, guid: Guid): Sending<C> | Reason {
+    const here = this.placeOf(at.locationInvGuid, at)?.id;
+    if (here === id) return { send: async () => undefined, apply: () => ({ status: 'awarded', quantity: 1, ...nothing }) };
+    // Something else took the player away, such as a trip or a defeat: they did not walk from there.
+    const isNext = here === from;
+    if (!isNext && !this.queue.walks.some(walk => walk === before)) return PLACE_CHANGED;
+    const nodeId = Number(id);
+    const row = at.items.find(i => i.nodeId === nodeId) ?? this.places.rowOf(nodeId);
+    const request = {
+      processGuid: guid,
+      procType: ProcessType.IsWorkflow,
+      workflowType: WorkflowType.Travel,
+      workflowGuid: NULL_GUID,
+      targetNodeId: nodeId,
+      targetInvGuid: NULL_GUID,
+      playerInvGuid: at.playerCharInvGuid,
+      locationInvGuid: at.locationInvGuid ?? NULL_GUID,
+      quantity: 1,
+    };
+    return this.sending(
+      () => this.backend.startProcess(request),
+      true,
+      (answer, again) => this.accept(answer, 1, undefined, again),
+      () => {
+        const { confirmed } = this.store;
+        const place = this.placeOf(confirmed.locationInvGuid, confirmed);
+        return place?.id === id ? { status: 'awarded', quantity: 1, processId: guid, ...nothing, place, changesUnknown: true } : undefined;
+      },
+      true,
+      shown => (isNext && row ? predictEnter(shown, row, this.places.known.get(row.inventoryGuid)?.items) : shown),
+    );
+  }
+
   /** What is running. Computed from the server's clock at each read, so read it again to redraw a timer. */
   get processes(): RunningProcess<C>[] {
     const { shown } = this.store;
@@ -614,11 +676,11 @@ export class Save<C extends GameContract> {
       const here = this.real(options.target) ?? this.targets(workflow, shown)[0]?.inventoryGuid;
       // What the player saw is what is meant, also when it is gone by the turn of the call. When what is shown is known
       // to be out of date, the choice waits for the re-read.
-      const target = this.stale ? options.target : here;
+      const target = this.stale && !this.isAhead ? options.target : here;
       const guid = newGuid();
       const now = this.backend.clock.now();
       return this.submit(
-        this.fromHere(at => this.planRun(workflow, this.real(target), quantity, at, guid, now), here === undefined && this.isForPlace(workflow)),
+        this.fromHere(at => this.planRun(workflow, this.real(target), quantity, at, guid, now), (here === undefined || this.isAhead) && this.isForPlace(workflow)),
         // Ahead of the answers the moves check themselves against each other, so only the same action is refused.
         () => (this.optimistic ? `${workflow.workflowGuid} ${this.real(here)}` : (here ?? workflow.workflowGuid)),
         ['run', action],
@@ -688,7 +750,8 @@ export class Save<C extends GameContract> {
       const here = confirmed.locationInvGuid;
       if (!here) return;
       const targets = this.navsIn(confirmed).map(n => this.store.index.workflow(this.contract.actions[n.action].workflowGuid)?.destNodeId);
-      await this.places.prefetch(here, targets.filter(id => id !== undefined), () => this.isOpen(this));
+      const node = this.is3d ? confirmed.row(here)?.nodeId : undefined;
+      await this.places.prefetch(here, targets.filter(id => id !== undefined), () => this.isOpen(this), node);
     });
   }
 
@@ -728,13 +791,25 @@ export class Save<C extends GameContract> {
     return (this.ids.get(id ?? '') as T) ?? id;
   }
 
+  /** Whether the player is shown in a place that the server has not confirmed. */
+  private get isAhead(): boolean {
+    return this.store.shown.left.size > 0;
+  }
+
+  /** The player is shown in a place, and what lies there is not known: only at its turn can a call be checked. */
+  private get isUnread(): boolean {
+    return this.isAhead && !this.places.known.has(this.store.shown.locationInvGuid ?? '');
+  }
+
   /**
    * With `isForPlace`, refuses the call when the player is somewhere else by its turn. When what is shown is known to be
    * out of date, it takes the place it has then, unless the call has a point (`hasPoint`): that is one in the place shown.
+   * So is every call in a place that the player may not get to.
    */
   private fromHere(plan: Checked<C>['plan'], isForPlace: boolean, hasPoint?: boolean): Checked<C>['plan'] {
     const { locationInvGuid } = this.store.shown;
-    return !isForPlace || (this.stale && !hasPoint) ? plan : at => (at.locationInvGuid === locationInvGuid ? plan(at) : PLACE_CHANGED);
+    const isBound = this.isUnread || (isForPlace && (!this.stale || hasPoint || this.isAhead));
+    return !isBound ? plan : at => (at.locationInvGuid === locationInvGuid ? plan(at) : PLACE_CHANGED);
   }
 
   /**
@@ -757,13 +832,14 @@ export class Save<C extends GameContract> {
     plan: Checked<C>['plan'],
     lock: () => string | undefined = () => undefined,
     undone?: readonly [call: Rollback['call'], subject: string],
+    to?: string,
   ): Promise<ActionResult<C>> {
     return attempt(() => {
       this.assertOpen();
       const refuse = (reason: Reason): Promise<ActionResult<C>> => Promise.resolve(failed(reason));
       const step = plan(this.store.shown);
       const isChecked = !('code' in step);
-      if (!isChecked && !this.stale) return refuse(step);
+      if (!isChecked && !this.stale && !this.isUnread) return refuse(step);
       const locked = lock();
       if (locked !== undefined && this.queue.holds(locked)) return refuse({ code: 'in_progress', message: 'Already in progress.' });
       const early = this.optimistic ? undone : undefined;
@@ -771,6 +847,7 @@ export class Save<C extends GameContract> {
       const call = this.queue
         .add<ActionResult<C>, Reason>({
           plan,
+          to,
           get lock() {
             return lock();
           },
@@ -1152,11 +1229,20 @@ export class Save<C extends GameContract> {
         await this.reread();
         return happened() ?? failed(reasonOf(e));
       }
-      // The local check allowed this and the server did not, so what this page knows may be out of date: read it again next time.
-      this.stale = true;
-      return failed(reasonOf(e));
+      return this.outOfDate(reasonOf(e));
     }
     return this.lost(e);
+  }
+
+  /**
+   * The local check allowed this and the server did not, so what this page knows may be out of date: it is read again next
+   * time, and at once when the player is somewhere else.
+   */
+  private async outOfDate(reason: Reason): Promise<ActionResult<C>> {
+    const result = failed<C>(reason);
+    this.stale = true;
+    if (!this.optimistic && result.reason === PLACE_CHANGED) await this.readAgain(); // `insist` does so by itself
+    return result;
   }
 
   /**
@@ -1479,9 +1565,7 @@ export class Save<C extends GameContract> {
           this.landed(ready, answer.changes);
           return this.accept(answer, request.quantity, ready);
         }
-        // Nothing moved, though the check allowed it: what this page knows may be out of date.
-        this.stale = true;
-        return failed(refused);
+        return this.outOfDate(refused); // nothing moved
       },
       () => this.found(ready, at),
       true,
@@ -1625,6 +1709,12 @@ export class Save<C extends GameContract> {
 
 /** The server marks unlimited stock with a negative quantity. */
 const amount = (i: { quantity: number }): number => (i.quantity < 0 ? Infinity : i.quantity);
+
+/** Tells whether a place is the one that is meant: by its `id` when that is given, else by its key. */
+const matching = (wanted: string | { readonly id?: string; readonly key?: string }): ((id: string | undefined, key: string | undefined) => boolean) => {
+  const { id: wantedId, key: wantedKey } = typeof wanted === 'string' ? { id: undefined, key: wanted } : wanted;
+  return (id, key) => (wantedId ? id === wantedId : !!key && key === wantedKey);
+};
 
 const idOf = (item: { readonly id: string } | string): string => (typeof item === 'string' ? item : item.id);
 
