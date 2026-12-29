@@ -101,23 +101,21 @@ export function generateContract(raw: unknown, scenes: readonly unknown[] = []):
   const start = index.level(config.playerRscLvlId ?? -1);
   const player = index.resource(start?.resourceId ?? -1);
   const nextStat = uniqueKeys();
-  const addStats = (tags: Iterable<ResourceTagDef>, isPlayers: (tagId: number) => boolean): void => {
+  const known = new Set<number>();
+  /** The first row of each tag that is not listed yet, by tag. */
+  const addStats = (tags: readonly ResourceTagDef[], mark: { itemOnly?: true }): void => {
     for (const { tagId, name, max } of [...tags].sort((a, b) => (a.tagId ?? 0) - (b.tagId ?? 0))) {
-      if (tagId === undefined) continue;
-      stats[nextStat(camelKey(name ?? '') || `stat${tagId}`)] = { tagId, max, ...(isPlayers(tagId) ? {} : { itemOnly: true as const }) };
+      if (tagId === undefined || known.has(tagId)) continue;
+      known.add(tagId);
+      stats[nextStat(camelKey(name ?? '') || `stat${tagId}`)] = { tagId, max, ...mark };
     }
   };
-  // Those the player starts with come first, so that nothing added to the game later changes their keys.
-  addStats((start?.tags ?? []).filter(t => t.group !== 'system'), () => true);
-  const known = new Set(Object.values(stats).map(s => s.tagId));
   const numbersOf = (r: ResourceDef): ResourceTagDef[] =>
     [...(r.tags ?? []), ...activeOf(r).flatMap(l => l.tags)].filter(t => t.group === 'attribute' || t.group === 'custom-attribute');
-  const others = new Map<number | undefined, ResourceTagDef>();
-  const ofPlayer = player ? numbersOf(player) : [];
-  for (const tag of [...ofPlayer, ...ordered.flatMap(numbersOf)]) {
-    if (!others.has(tag.tagId) && !known.has(tag.tagId ?? -1)) others.set(tag.tagId, tag);
-  }
-  addStats(others.values(), tagId => ofPlayer.some(t => t.tagId === tagId));
+  // Those the player starts with come first, then those it can get, so that no item added to the game later changes their keys.
+  addStats((start?.tags ?? []).filter(t => t.group !== 'system'), {});
+  addStats(player ? numbersOf(player) : [], {});
+  addStats(ordered.flatMap(numbersOf), { itemOnly: true });
 
   // Of all resources: a save can be started as another character.
   const nextSlot = uniqueKeys();

@@ -136,6 +136,14 @@ describe('slots and stats', () => {
     expect(stats).toEqual({ power: { tagId: 24, max: 100 }, power_2: { tagId: 5, max: 3, itemOnly: true } });
   });
 
+  it('also those the player only gets at a later level', () => {
+    const { stats } = generateContract(game([
+      hero([level(11, 1), level(12, 2, { tags: [stat(70, 'Heat', 50)] })]),
+      resource(2, 3, 'Stove', [level(21, 1, { tags: [stat(60, 'Heat', 3)] })]),
+    ]));
+    expect(stats).toEqual({ heat: { tagId: 70, max: 50 }, heat_2: { tagId: 60, max: 3, itemOnly: true } });
+  });
+
   it('lists no other kind of tag, no bonus row, and nothing of what is not active', () => {
     const bonus = { resourceTagId: 9, affectTagId: 25, name: 'Air', group: 'custom-attribute', value: 60, max: 0 };
     const tags = [stat(1, 'Sys', 1, 'system'), stat(2, 'Cutting', 1, 'capability'), stat(3, 'Tank', 1, 'slot'), bonus];
