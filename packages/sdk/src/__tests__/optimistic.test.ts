@@ -421,6 +421,56 @@ describe('optimistic: what goes wrong', () => {
     expect(backend.calls).toEqual(['loadGame', 'inventoryForLocation', 'startProcess']);
   });
 
+  describe('a call that could not be checked, because the save had to be read again', () => {
+    /** The last refusal could not be followed by a read, so the next call makes it. */
+    async function behind(...extra: Inventory[]) {
+      const w = await open(extra);
+      const load = w.backend.handlers.loadGame;
+      w.backend.handlers.loadGame = async () => {
+        throw no('unreachable');
+      };
+      const refused = w.save.run('axe.buy');
+      w.sent[0].fail(no('rejected'));
+      await refused;
+      w.backend.handlers.loadGame = load;
+      w.undone.length = 0;
+      return w;
+    }
+
+    it('and then fails was never shown, so there is no rollback', async () => {
+      const { save, sent, undone } = await behind();
+      const call = save.pickUp('axe');
+      expect(where(save, 'axe')).toEqual(nowhere);
+      expect(await code(call)).toBe('target_missing');
+      await settle();
+      expect([sent.length, undone]).toEqual([1, []]);
+    });
+
+    it('is told when it was shown after that read', async () => {
+      const { save, sent, rows, codes } = await behind();
+      rows.set('axe', axe(LOC)); // another tab dropped it
+      const first = save.run('wood.buy');
+      const call = save.pickUp('axe');
+      await settle();
+      expect(where(save, 'axe').bag).toEqual(['axe:1?']);
+      sent[1].ok();
+      await first;
+      await settle();
+      sent[2].fail(no('rejected'));
+      expect(await code(call)).toBe('rejected');
+      expect(codes()).toEqual([['pickUp', 'axe', 'rejected']]);
+    });
+
+    it('is told when it passed the check on what was known', async () => {
+      const { save, rows, codes } = await behind(axe(LOC));
+      const call = save.pickUp('axe');
+      expect(where(save, 'axe').bag).toEqual(['axe:1?']);
+      rows.delete('axe');
+      expect(await code(call)).toBe('target_missing');
+      expect(codes()).toEqual([['pickUp', 'axe', 'target_missing']]);
+    });
+  });
+
   it.each<[string, Partial<Process>, string]>([
     ['the server did nothing', { quantity: 0 }, 'nothing_done'],
     ['a Failed answer', { status: EntityStatus.Failed, errMsg: 'No.' }, 'rejected'],

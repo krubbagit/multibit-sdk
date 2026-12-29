@@ -22,8 +22,11 @@ export interface Command<S, R, N extends Reason = never> {
   readonly lock?: string;
   /** Checks the call against a state. Pure: it can be asked more than once, and only what it gives at its turn is sent. */
   plan(at: S): Step<R> | N;
-  /** Told once, when it is decided how the call ends: before the next `publish`, and before its caller hears of it. */
-  over?(result: R | Reason | undefined, error?: unknown): void;
+  /**
+   * Told once, when it is decided how the call ends: before the next `publish`, and before its caller hears of it.
+   * `isShown` when a `fold` had its prediction in it.
+   */
+  over?(result: R | Reason | undefined, isShown: boolean, error?: unknown): void;
 }
 
 export interface QueueHost<S> {
@@ -41,7 +44,7 @@ interface Entry<S> {
   readonly command: Command<S, any, Reason>;
   /** Does the call. Gives what tells its caller, and never throws. */
   readonly turn: () => Promise<() => void>;
-  isShown?: boolean;
+  isShown: boolean;
   /** Decided before its turn: it is not sent. */
   refused?: Reason;
 }
@@ -91,13 +94,14 @@ export class CommandQueue<S> {
     return new Promise((resolve, reject) => {
       const entry: Entry<S> = {
         command,
+        isShown: false,
         turn: async () => {
           try {
             const result = (entry.refused as N | undefined) ?? (await this.run(command, entry));
-            if (!entry.refused) command.over?.(result); // else it has been told
+            if (!entry.refused) command.over?.(result, entry.isShown); // else it has been told
             return () => resolve(result);
           } catch (e) {
-            if (!entry.refused) command.over?.(undefined, e);
+            if (!entry.refused) command.over?.(undefined, entry.isShown, e);
             return () => reject(e);
           }
         },
@@ -109,7 +113,7 @@ export class CommandQueue<S> {
 
   private refuse(entry: Entry<S>, reason: Reason): void {
     entry.refused = reason;
-    entry.command.over?.(reason);
+    entry.command.over?.(reason, entry.isShown);
   }
 
   private async drain(): Promise<void> {

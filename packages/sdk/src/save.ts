@@ -645,7 +645,8 @@ export class Save<C extends GameContract> {
       this.assertOpen();
       const refuse = (reason: Reason): Promise<ActionResult<C>> => Promise.resolve(failed(reason));
       const step = plan(this.store.shown);
-      if ('code' in step && !this.stale) return refuse(step);
+      const isChecked = !('code' in step);
+      if (!isChecked && !this.stale) return refuse(step);
       const locked = lock();
       if (locked !== undefined && this.queue.holds(locked)) return refuse({ code: 'in_progress', message: 'Already in progress.' });
       const early = this.optimistic ? undone : undefined;
@@ -656,9 +657,10 @@ export class Save<C extends GameContract> {
           get lock() {
             return lock();
           },
-          over: (result, e) => {
+          over: (result, isShown, e) => {
             const reason = result ? ('code' in result ? result : result.reason) : reasonOf(e as BackendError);
-            if (early && reason) this.undone.push({ call: early[0], subject: early[1], reason });
+            // One that had to wait for a re-read to be checked, and was not shown after that either, only has its result.
+            if (early && reason && (isChecked || isShown)) this.undone.push({ call: early[0], subject: early[1], reason });
           },
         })
         .then(result => ('code' in result ? failed<C>(result) : result));
