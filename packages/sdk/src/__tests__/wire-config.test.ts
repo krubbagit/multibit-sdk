@@ -131,6 +131,17 @@ describe('inventory and process additions', () => {
     expect(inv.tags).toEqual([]);
   });
 
+  it('maps the base and the sources of a stat; without them there are no such keys', () => {
+    const tagsOf = (more: object) => mapInventory({ inventoryGuid: 'g1', tags: [{ resourceTagId: 1, tagId: 2, value: 90, max: 150, ...more }] }).tags;
+    const source = { inventoryGuid: 'tank', resourceLevelId: 501, value: 60 };
+    expect(tagsOf({ base: 90, sources: [{ ...source, name: 'Air tank', other: 1 }, null, { value: 5 }, source] })).toEqual([
+      { resourceTagId: 1, tagId: 2, value: 90, max: 150, base: 90, sources: [{ ...source, name: 'Air tank' }, source] },
+    ]);
+    for (const more of [{}, { base: 'x', sources: 'x' }, { sources: [] }]) {
+      expect(tagsOf(more)).toStrictEqual([{ resourceTagId: 1, tagId: 2, value: 90, max: 150 }]);
+    }
+  });
+
   it('maps process createdOn to epoch ms', () => {
     const p = mapProcess({ processGuid: 'p', status: 2, createdOn: '2026-10-24T12:30:15' });
     expect(p.createdOnMs).toBe(Date.parse('2026-10-24T12:30:15Z'));

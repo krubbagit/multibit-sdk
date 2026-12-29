@@ -124,7 +124,7 @@ setInterval(() => {
 | `save.inventory.contents(chest)` | What is in a chest at the place or in the bag. Makes no request. |
 | `save.collect(processId)` | Finishes an action whose time is up. |
 | `save.endTurn()` | Ends the turn in a turn-based game. |
-| `save.player` | The player's character: `level` and `stats` (`{ health: { value, max } }`). |
+| `save.player` | The player's character: `level` and `stats` (`{ health: { value, max } }`). See Stats. |
 | `save.foes()` / `save.foeTurn()` | The foes the player is fighting, and their turn. See Fights. |
 | `save.available()` | The actions that would start now, and how many at most. |
 | `save.on('change', listener)` | Calls the listener after an answer changed what `save` shows. Returns the function that stops it. |
@@ -277,6 +277,13 @@ if (await client.players.signInWithCode(email, code)) {
 
 The token of a player with an email is that person's MultiBit session, not only this game's. Keep it where the SDK
 puts it and never send it anywhere else.
+
+## Stats
+
+`save.player.stats` has every number of the player's character with its limit: `const { value, max } = save.player!.stats!.air!`.
+`max` counts what items add to it. When some do, `base` is the limit without them and `sources` lists them, each with `id`, `key`,
+`name` and `value`: 90 and `[{ name: 'Air tank', value: 60, ... }]` for a `max` of 150. Both are left out when nothing changes the
+limit. Read `max` again after each call, and never add up the sources yourself. `save.inventory.stat('air')` is the value alone.
 
 ## Fights
 

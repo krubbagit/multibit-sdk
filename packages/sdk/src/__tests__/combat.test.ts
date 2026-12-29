@@ -349,3 +349,43 @@ describe('what a result adds up to', () => {
     expect(w.save.player?.level).toBe(2);
   });
 });
+
+describe('what items add to a stat', () => {
+  const club = { inventoryGuid: 'c', resourceLevelId: L.club, value: 50 };
+  const health = (more: Partial<ResourceTagDef>): Inventory => heroRow(100, { tags: [{ ...tag(HEALTH, 100, 100), ...more }] });
+
+  it('gives the limit without items, and what changes it, by key and name', async () => {
+    const { save } = await open([health({ max: 155, base: 100, sources: [{ ...club, name: 'Old club' }, { ...club, value: 5 }, { ...club, resourceLevelId: 999, value: 0 }] })]);
+    expect(save.player?.stats?.health).toEqual({
+      value: 100,
+      max: 155,
+      base: 100,
+      sources: [
+        { id: 'c', key: 'club', name: 'Old club', value: 50 },
+        { id: 'c', key: 'club', name: 'Club', value: 5 }, // without a name of its own: that of the rules
+        { id: 'c', key: undefined, name: '', value: 0 },
+      ],
+    });
+  });
+
+  it('is not set when nothing does, as from an older server', async () => {
+    const { save } = await open([health({})]);
+    expect(save.player?.stats?.health).toStrictEqual({ value: 100, max: 100 });
+  });
+
+  it('an answer without them takes them away, and is told', async () => {
+    const { save } = await open([health({ max: 150, base: 100, sources: [club] })], () => ({ changes: [chg(health({ value: 90 }))] }));
+    let told = 0;
+    save.on('change', () => told++);
+    await save.run('hero.grow');
+    await settle();
+    expect(save.player?.stats?.health).toStrictEqual({ value: 90, max: 100 });
+    expect(told).toBe(1);
+  });
+
+  it('the row of the item that says what it adds is no stat of the item', async () => {
+    const bonus: ResourceTagDef = { resourceTagId: 9, value: 50, max: 0, name: 'Health', group: 'attribute' };
+    const { save } = await open([bag(L.club, ResourceType.Gear, { tags: [bonus] })]);
+    expect(save.inventory.list()[0].stats).toBeUndefined();
+  });
+});

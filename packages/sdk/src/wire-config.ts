@@ -11,6 +11,7 @@ import type {
   SpecType,
   SysTriggerType,
   TagDef,
+  TagSource,
   UiDetails,
   UiElementDef,
   UiElementType,
@@ -55,6 +56,14 @@ export function parseUiDetails(raw: unknown): UiDetails {
   };
 }
 
+function mapTagSources(raw: unknown): TagSource[] | undefined {
+  const sources = wires(raw).flatMap(w => {
+    const inventoryGuid = optStr(w.inventoryGuid);
+    return inventoryGuid ? [compact({ inventoryGuid, resourceLevelId: num(w.resourceLevelId), name: optStr(w.name), value: num(w.value) })] : [];
+  });
+  return sources.length > 0 ? sources : undefined;
+}
+
 export function mapResourceTag(w: Wire): ResourceTagDef {
   return compact({
     resourceTagId: num(w.resourceTagId),
@@ -62,6 +71,8 @@ export function mapResourceTag(w: Wire): ResourceTagDef {
     resourceLevelId: optNum(w.resourceLevelId),
     value: num(w.value),
     max: num(w.max),
+    base: optNum(w.base),
+    sources: mapTagSources(w.sources),
     name: optStr(w.name),
     group: optStr(w.group),
     qtyChg: num(w.qtyChg) || undefined,

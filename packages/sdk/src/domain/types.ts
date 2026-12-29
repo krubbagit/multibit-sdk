@@ -52,11 +52,23 @@ export interface ResourceTagDef {
   tagId?: number;
   resourceLevelId?: number;
   value: number;
+  /** The limit, with what items add. */
   max: number;
+  /** On a row of a save only: the limit without items. Absent when nothing adds to it, as are `sources`. */
+  base?: number;
+  sources?: TagSource[];
   name?: string;
   group?: string;
   /** On a response row only: how much this answer changed `value`. Absent when it did not. */
   qtyChg?: number;
+}
+
+/** An item that changes the limit of a stat, and by how much. */
+export interface TagSource {
+  inventoryGuid: Guid;
+  resourceLevelId: number;
+  name?: string;
+  value: number;
 }
 
 export interface WorkflowSpecDef {

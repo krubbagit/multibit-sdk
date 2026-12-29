@@ -24,6 +24,17 @@ import { isMovable, isUsableChest, planTransfer, transferRefusal, withoutOtherSi
 /** Where an item is: carried by the player, lying at the current place, or on sale. */
 export type Where = 'player' | 'place' | 'shop';
 
+/** One number of the player, an item or a foe. */
+export interface Stat<C extends GameContract> {
+  readonly value: number;
+  /** The limit now, with what every item adds. */
+  readonly max: number;
+  /** The limit without items. Only set when something changes it. */
+  readonly base?: number;
+  /** What changes the limit, and by how much. Only set when something does. */
+  readonly sources?: readonly { readonly id: string; readonly key: ResourceKey<C> | undefined; readonly name: string; readonly value: number }[];
+}
+
 export interface Item<C extends GameContract> {
   /** Id of this stack. Pass it as `target` when an action could apply to more than one. */
   readonly id: string;
@@ -49,7 +60,7 @@ export interface Item<C extends GameContract> {
   /** Finished: a quest stage that was turned in, or a foe that was beaten. */
   readonly done?: true;
   /** Its own numbers, by stat key, such as a foe's health. Not set when it has none. */
-  readonly stats?: { readonly [S in StatKey<C>]?: { readonly value: number; readonly max: number } };
+  readonly stats?: { readonly [S in StatKey<C>]?: Stat<C> };
   /** Only with `optimistic`: shown ahead of the server's answer. A new stack gets another `id` with the answer. */
   readonly pending?: true;
 }
@@ -1236,7 +1247,7 @@ export class Save<C extends GameContract> {
     const { index } = this.store;
     const tags = i.tags.flatMap(t => {
       const stat = this.statOf(t);
-      return stat ? [[stat, { value: t.value, max: t.max }] as const] : [];
+      return stat ? [[stat, this.statIn(t)] as const] : [];
     });
     return {
       id: i.inventoryGuid,
@@ -1253,6 +1264,17 @@ export class Save<C extends GameContract> {
       ...(i.status === EntityStatus.Completed && FINISHABLE.includes(i.rscType) ? { done: true as const } : {}),
       ...(tags.length > 0 ? { stats: Object.fromEntries(tags) as Item<C>['stats'] } : {}),
       ...(i.pending ? { pending: true as const } : {}),
+    };
+  }
+
+  private statIn({ value, max, base, sources }: ResourceTagDef): Stat<C> {
+    return {
+      value,
+      max,
+      ...(base === undefined ? {} : { base }),
+      ...(sources && {
+        sources: sources.map(s => ({ id: s.inventoryGuid, key: this.keyOfLevel.get(s.resourceLevelId), name: this.nameOf(s), value: s.value })),
+      }),
     };
   }
 
@@ -1360,7 +1382,7 @@ export class Save<C extends GameContract> {
     return shown.row(shown.playerCharInvGuid)?.tags.find(t => t.tagId === tagId)?.value ?? 0;
   }
 
-  private nameOf(row: Inventory): string {
+  private nameOf(row: { name?: string; resourceLevelId: number }): string {
     const level = this.store.index.level(row.resourceLevelId);
     return row.name || level?.name || this.store.index.resource(level?.resourceId ?? -1)?.name || '';
   }
