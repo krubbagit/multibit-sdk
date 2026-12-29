@@ -20,6 +20,12 @@ export interface Placement extends Required<Spot> {
   readonly mirror: boolean;
 }
 
+/** Where a place is in the world of a 3D game, in metres, and how it is turned, in degrees. */
+export interface Frame {
+  readonly origin: { readonly x: number; readonly y: number; readonly z: number };
+  readonly yaw: number;
+}
+
 type Position = Pick<Inventory, 'x' | 'y'>;
 
 /** In a 3D game every number is a position. In a 2D game 0 and less mean that it has none, as does null in both. */
