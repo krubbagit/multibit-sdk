@@ -19,6 +19,8 @@ interface Known {
 }
 
 export class Places {
+  /** The place whose rows the store has: the one read last on arrival. */
+  here: Guid | undefined;
   readonly known = new Map<Guid, Known>();
   /** By node id: places the save has no rows for yet, as they are drawn in the editor. */
   readonly scenes = new Map<number, PlaceScene>();
@@ -39,10 +41,21 @@ export class Places {
     private readonly mode: PlaceLoading,
   ) {}
 
+  /** Reads the place the player is at now. `rows` is what the store has, so what the player did where they were before is kept. */
+  async arrive(guid: Guid, row: Inventory | undefined, rows: readonly Inventory[]): Promise<readonly Inventory[]> {
+    const { here } = this;
+    if (here && here !== guid) this.known.set(here, { ...this.known.get(here), items: rows.filter(i => i.parentInvGuid === here) });
+    const items = await this.read(guid, row);
+    this.here = guid;
+    return items;
+  }
+
   /** Stories are read once per place, what stands there every time: the game goes on while the player is away. */
-  async read(guid: Guid, row?: Inventory): Promise<readonly Inventory[]> {
+  private async read(guid: Guid, row?: Inventory): Promise<readonly Inventory[]> {
+    const before = this.known.get(guid);
     const [items] = await Promise.all([this.backend.inventoryForLocation(guid), this.readStories(guid)]);
-    this.known.set(guid, { row: row ?? this.known.get(guid)?.row, items });
+    // A read ahead can take longer than a visit, which knows better.
+    if (this.known.get(guid) === before) this.known.set(guid, { row: row ?? before?.row, items });
     return items;
   }
 

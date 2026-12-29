@@ -72,6 +72,16 @@ export function mapGameConfig(raw: unknown): GameConfig {
   });
 }
 
+/** Position and look as they were written; `placementOf` knows what they mean. */
+export const mapPosition = (w: Wire): Pick<Inventory, 'x' | 'y' | 'z' | 'rot' | 'sc' | 'fx'> => ({
+  x: optNum(w.x) ?? null,
+  y: optNum(w.y) ?? null,
+  z: optNum(w.z),
+  rot: optNum(w.rot),
+  sc: optNum(w.sc),
+  fx: typeof w.fx === 'boolean' ? w.fx : undefined,
+});
+
 export function mapInventory(raw: unknown): Inventory {
   const w = requireWire(raw, 'inventory item');
   return compact({
@@ -85,12 +95,7 @@ export function mapInventory(raw: unknown): Inventory {
     assignedToProcessGuid: optStr(w.assignedToProcessGuid),
     name: optStr(w.name),
     imgPath: optStr(w.imgPath),
-    x: optNum(w.x) ?? null,
-    y: optNum(w.y) ?? null,
-    z: optNum(w.z),
-    rot: optNum(w.rot),
-    sc: optNum(w.sc),
-    fx: typeof w.fx === 'boolean' ? w.fx : undefined,
+    ...mapPosition(w),
     ord: num(w.ord),
     status: num(w.status, Status.Active) as EntityStatus,
     inShop: bool(w.inShop),

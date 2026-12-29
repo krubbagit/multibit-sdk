@@ -3,7 +3,7 @@
 import type { LocationStory, PlaceNode, PlaceScene, StoryDoc } from './domain';
 import { BackendError } from './errors';
 import { PLAY_TIMEOUT_MS, type RemoteHttp } from './http';
-import { mapInventory } from './wire';
+import { mapInventory, mapPosition } from './wire';
 import { compact, isWire, list, num, optNum, optStr, type Wire } from './wire-util';
 
 /** `nodeType` of a place on the map that always is the same location; the others pick one at random. */
@@ -55,7 +55,13 @@ export function mapScene(raw: unknown): PlaceScene {
     name: optStr(raw.nodeName) ?? optStr(raw.resourceName) ?? '',
     imgPath: optStr(raw.backgroundUrl),
     items: wires(raw.items).map(i =>
-      compact({ resourceId: num(i.resourceId), name: optStr(i.name), quantity: num(i.quantity), imgPath: optStr(i.imgPath) }),
+      compact({
+        resourceId: num(i.resourceId),
+        name: optStr(i.name),
+        quantity: num(i.quantity),
+        imgPath: optStr(i.imgPath),
+        ...mapPosition({ ...i, rot: i.rotation, sc: i.scale, fx: i.flipX }), // a scene has other names for them
+      }),
     ),
   });
 }

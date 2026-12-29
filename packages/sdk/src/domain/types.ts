@@ -190,7 +190,7 @@ export interface PlaceScene {
   resourceId: number;
   name: string;
   imgPath?: string;
-  items: { resourceId: number; name?: string; quantity: number; imgPath?: string }[];
+  items: ({ resourceId: number; name?: string; quantity: number; imgPath?: string } & Pick<Inventory, 'x' | 'y' | 'z' | 'rot' | 'sc' | 'fx'>)[];
 }
 
 export interface StoryDoc {

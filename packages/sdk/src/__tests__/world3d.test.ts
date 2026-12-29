@@ -1,5 +1,5 @@
 // Reading a 3D game through the whole client: the answers have the shapes of the real server.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createClient, type ClientOptions } from '../client';
 import { generateContract } from '../contract/generate';
 import type { GameContract } from '../contract/types';
@@ -9,6 +9,9 @@ import { game579Raw, game579Scenes } from '../testing/config-fixtures';
 import { BASE, data, server, wireSave, type Routes } from '../testing/fake-server';
 
 const contract: GameContract = generateContract(game579Raw, game579Scenes);
+const OVERLOOK = 'overlook-guid';
+const OVERLOOK_LEVEL = contract.resources.overlook.levels[0].id;
+const [START_NODE, OVERLOOK_NODE] = [5341, 5342];
 const SLOT = 900;
 const CRATE = 90001;
 
@@ -130,4 +133,129 @@ it('a tool that comes back unchanged from a harvest keeps its position and its l
   const [first, second] = requests('POST /Processes').map(r => r.affectedInventory);
   expect(first).toMatchObject([{ inventoryGuid: 'axe', x: 4, y: -5, ...look, qtyChg: 0 }]);
   expect(second).toEqual(first);
+});
+
+describe('peek', () => {
+  const nav = (inventoryGuid: string, parentInvGuid: string): Row => ({ inventoryGuid, resourceLevelId: L579.toOverlook, rscType: 24, quantity: 1, status: 2, parentInvGuid });
+  const places: Record<string, Row> = {
+    [LOC]: { inventoryGuid: LOC, resourceLevelId: L579.startLocation, rscType: 13, quantity: 1 },
+    [OVERLOOK]: { inventoryGuid: OVERLOOK, resourceLevelId: OVERLOOK_LEVEL, rscType: 13, quantity: 1 },
+  };
+
+  /** A server that moves things: `drop` puts them at -1, 2. `early` answers the first read of the Overlook. */
+  async function moving({ isDown = () => false, early, ...options }: Options & { isDown?: () => boolean; early?: () => Promise<Response> } = {}) {
+    const rows = new Map<string, Row>([nav('go', LOC), nav('back', OVERLOOK), wood('log', { x: 0, y: 0 }), { ...axe }].map(r => [r.inventoryGuid, r]));
+    let place = LOC;
+    const player = (): Row => ({ inventoryGuid: PLAYER, resourceLevelId: L579.frono, rscType: 7, quantity: 1, parentInvGuid: place });
+    const read = (guid: string) => () => (isDown() ? Promise.reject(new TypeError('offline')) : data([...rows.values()].filter(r => r.parentInvGuid === guid)));
+    const reads: Routes = Object.fromEntries([LOC, OVERLOOK].flatMap(guid => [
+      [`GET /Inventories/forLocation/${guid}`, read(guid)],
+      [`GET /Stories/forLocation/${guid}`, () => data([])],
+      [`GET /LocationStories/forLocation/${guid}`, () => data([])],
+    ]));
+    if (early) {
+      const route = `GET /Inventories/forLocation/${OVERLOOK}`;
+      const later = reads[route];
+      reads[route] = () => ((reads[route] = later), early());
+    }
+    const world = await open({
+      bag: [{ ...axe }],
+      ...options,
+      routes: {
+        ...Object.fromEntries(Object.keys(reads).map(route => [route, call => reads[route](call)] as const)),
+        'POST /Processes': call => {
+          const body = JSON.parse(call.body ?? '');
+          const row = rows.get(body.targetInvGuid)!;
+          if (row.rscType === 24) {
+            place = place === LOC ? OVERLOOK : LOC;
+            return data({ ...body, status: 5, affectedInventory: [{ ...places[place], qtyChg: 1 }, player()] });
+          }
+          const to = body.destParentInvGuid;
+          const now = { ...row, parentInvGuid: to, x: to === PLAYER ? null : -1, y: to === PLAYER ? null : 2 };
+          rows.set(row.inventoryGuid, now);
+          return data({ ...body, status: 5, affectedInventory: [{ ...row, quantity: 0, qtyChg: -1 }, { ...now, qtyChg: 1 }] });
+        },
+        'GET /GameState/1': () => {
+          const { inventory, ...state } = wireSave(1);
+          const others = inventory.filter(i => i.inventoryGuid !== PLAYER);
+          return data({ ...state, inventory: [...others, places[OVERLOOK], player(), ...[...rows.values()].filter(r => r.parentInvGuid === PLAYER)] });
+        },
+        ...options.routes,
+      },
+    });
+    const seen = (place: 'startLocation' | 'overlook') => world.save.peek(place)?.items.filter(i => i.key !== 'toOverlook').map(i => [i.id, i.placement]);
+    return { ...world, seen };
+  }
+
+  it('shows the place the player left as it was then, not as it was on arrival', async () => {
+    const { save, seen } = await moving();
+    expect(seen('startLocation')).toEqual([['log', at(0, 0)]]);
+    expect((await save.pickUp('log')).status).toBe('awarded');
+    await save.travel('toOverlook.travel');
+    expect(seen('startLocation')).toEqual([]);
+    expect((await save.drop('log')).status).toBe('awarded');
+    expect(seen('overlook')).toEqual([['log', at(-1, 2)]]); // the place the player is at, without another read
+    await save.travel('toOverlook.travel');
+    expect(seen('overlook')).toEqual([['log', at(-1, 2)]]);
+    expect(seen('startLocation')).toEqual([]);
+  });
+
+  it('shows what a call that is not answered yet does to the current place', async () => {
+    const { save, seen } = await moving({ optimistic: true });
+    const call = save.pickUp('log');
+    expect(seen('startLocation')).toEqual([]);
+    await call;
+    expect(seen('startLocation')).toEqual([]);
+  });
+
+  it('keeps what was read ahead when the read on arrival fails, and what was left behind', async () => {
+    let down = false;
+    const routes: Routes = {
+      [`GET /LocationMaps/forGameNode/579/${OVERLOOK_NODE}`]: () => data({ locationMapId: 7 }),
+      'GET /LocationNodes/forMap/7': () => data([{ locationNodeId: OVERLOOK_NODE, nodeType: 2, resourceId: 29610, invItem: places[OVERLOOK] }]),
+    };
+    const { save } = await moving({ isDown: () => down, places: 'neighbors', routes });
+    await save.whenPrefetched();
+    await save.pickUp('log');
+    down = true;
+    await save.travel('toOverlook.travel');
+    expect(save.place?.key).toBe('overlook');
+    expect(save.peek('overlook')?.items.map(i => i.id)).toEqual(['back']);
+    expect(save.peek('startLocation')?.items.map(i => i.id)).toEqual(['go']);
+  });
+
+  it('a read ahead that is slower than a visit does not bring back how it was before', async () => {
+    let release: () => void = () => undefined;
+    const routes: Routes = {
+      [`GET /LocationMaps/forGameNode/579/${OVERLOOK_NODE}`]: () => data({ locationMapId: 7 }),
+      'GET /LocationNodes/forMap/7': () => data([{ locationNodeId: OVERLOOK_NODE, nodeType: 2, resourceId: 29610, invItem: places[OVERLOOK] }]),
+    };
+    const early = (): Promise<Response> => new Promise(resolve => (release = () => resolve(data([nav('back', OVERLOOK)]))));
+    const { save, seen, s } = await moving({ places: 'neighbors', routes, early });
+    await vi.waitFor(() => expect(s.routes()).toContain(`GET /Inventories/forLocation/${OVERLOOK}`));
+    await save.pickUp('log');
+    await save.travel('toOverlook.travel');
+    await save.drop('log');
+    await save.travel('toOverlook.travel');
+    release();
+    await save.whenPrefetched();
+    expect(seen('overlook')).toEqual([['log', at(-1, 2)]]);
+  });
+
+  it('gives positions from a scene in a 3D game only', async () => {
+    const drawn = { resourceId: contract.resources.sharpeningStone.id, name: 'Sharpening Stone', quantity: 1 };
+    const routes: Routes = {
+      [`GET /LocationMaps/forGameNode/579/${OVERLOOK_NODE}`]: () => data({ locationMapId: 7 }),
+      'GET /LocationNodes/forMap/7': () => data([{ locationNodeId: START_NODE, nodeType: 2, resourceId: 29604 }, { locationNodeId: OVERLOOK_NODE, nodeType: 2, resourceId: 29610 }]),
+      [`GET /LocationNodes/sceneSnapshot/579/${OVERLOOK_NODE}`]: () =>
+        data({ ...(game579Scenes[0] as object), items: [{ ...drawn, x: 0, y: -1.5, z: 0.5, scale: 2, rotation: 45, flipX: true }, { ...drawn, x: 3, y: 4 }] }),
+    };
+    for (const is3d of [true, false]) {
+      const { save } = await open({ is3d, places: 'neighbors', routes, here: [nav('go', LOC)] });
+      await save.whenPrefetched();
+      const items = save.peek('overlook')!.items;
+      expect(items.map(i => i.placement)).toEqual(is3d ? [{ x: 0, y: -1.5, z: 0.5, yaw: 45, scale: 2, mirror: true }, at(3, 4)] : [undefined, undefined]);
+      expect(items[0]).not.toHaveProperty('id');
+    }
+  });
 });

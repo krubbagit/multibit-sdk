@@ -178,8 +178,8 @@ describe("places: 'neighbors'", () => {
       name: 'Overlook',
       from: 'save',
       items: [
-        { key: 'sharpeningStone', name: 'Sharpening Stone', quantity: 2, imageUrl: 'stone.png' },
-        { key: 'toOverlook', name: 'To Overlook', quantity: 1 },
+        { id: 'stone', key: 'sharpeningStone', name: 'Sharpening Stone', quantity: 2, imageUrl: 'stone.png' },
+        { id: 'back', key: 'toOverlook', name: 'To Overlook', quantity: 1 },
       ],
     });
     expect(save.inventory.list('place').map(i => i.key)).toEqual(['toOverlook']); // still here

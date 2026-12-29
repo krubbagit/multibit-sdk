@@ -158,13 +158,14 @@ export interface PlaceStory<C extends GameContract> extends Story<C> {
   readonly seen: boolean;
 }
 
-/** A place the player need not be at, as it was last read. */
+/** A place the player need not be at, as it was last read, or as the player left it. */
 export interface PlacePreview<C extends GameContract> extends Place<C> {
   /** `save`: what stood there in this save. `scene`: what stands there when a game starts, without any id. */
   readonly from: 'save' | 'scene';
   /** The background, for an `<img>`. */
   readonly imageUrl?: string;
-  readonly items: readonly Pick<Item<C>, 'key' | 'name' | 'quantity' | 'imageUrl'>[];
+  /** `id` is that of the item, and only set with `save`. In a 2D game a scene has no `placement`. */
+  readonly items: readonly (Pick<Item<C>, 'key' | 'name' | 'quantity' | 'imageUrl' | 'placement'> & { readonly id?: string })[];
 }
 
 export interface ActionResult<C extends GameContract> {
@@ -428,8 +429,8 @@ export class Save<C extends GameContract> {
   }
 
   /**
-   * Another place, as last read: one visited since the save was opened, or one read ahead (see `places` in
-   * `createClient`). Undefined when it was not read. Makes no request.
+   * Another place: one visited since the save was opened, as the player left it, or one read ahead (see `places` in
+   * `createClient`). The current place is as `save` shows it. Undefined when it was not read. Makes no request.
    */
   peek(place: PlaceKey<C>): PlacePreview<C> | undefined {
     const { shown } = this.store;
@@ -440,9 +441,9 @@ export class Save<C extends GameContract> {
         name: this.nameOf(row),
         from: 'save',
         ...(row.fullImgPath ? { imageUrl: row.fullImgPath } : {}),
-        items: items
+        items: (guid === this.places.here && guid === shown.locationInvGuid ? shown.items : items)
           .filter(i => i.parentInvGuid === guid && i.inventoryGuid !== shown.playerCharInvGuid && !i.inShop && isLive(i))
-          .map(i => this.look(i)),
+          .map(i => ({ id: i.inventoryGuid, ...this.look(i), ...this.standing(i) })),
       };
     }
     for (const scene of this.places.scenes.values()) {
@@ -457,6 +458,7 @@ export class Save<C extends GameContract> {
           name: i.name ?? this.store.index.resource(i.resourceId)?.name ?? '',
           quantity: amount(i),
           ...(i.imgPath ? { imageUrl: i.imgPath } : {}),
+          ...(this.is3d ? this.standing(i) : {}), // in 2D it can be a slot worked out for the drawing
         })),
       };
     }
@@ -1126,7 +1128,7 @@ export class Save<C extends GameContract> {
   private async withPlace(at: Snapshot): Promise<Snapshot> {
     this.assertOpen();
     const place = at.locationInvGuid;
-    return place ? at.withPlace(await this.places.read(place, at.row(place))) : at;
+    return place ? at.withPlace(await this.places.arrive(place, at.row(place), this.store.confirmed.items)) : at;
   }
 
   private describe(p: Process, at: Snapshot): RunningProcess<C> {
@@ -1286,13 +1288,12 @@ export class Save<C extends GameContract> {
     });
     const worn = wornIn(i, at, index);
     const stands = !!i.parentInvGuid && i.parentInvGuid === at.locationInvGuid && i.inventoryGuid !== at.playerCharInvGuid;
-    const placement = stands ? placementOf(i, this.is3d) : undefined;
     return {
       id: i.inventoryGuid,
       level: this.levelOf(i),
       where,
       ...this.look(i),
-      ...(placement ? { placement } : {}),
+      ...(stands ? this.standing(i) : {}),
       ...(where === 'place' && isMovable('pickUp', i, index) ? { canPickUp: true as const } : {}),
       ...(where === 'player' && isMovable('drop', i, index) ? { canDrop: true as const } : {}),
       ...(where === 'player' && isMovable('put', i, index) ? { canPut: true as const } : {}),
@@ -1489,6 +1490,11 @@ export class Save<C extends GameContract> {
       quantity: amount(i),
       ...(imageUrl ? { imageUrl } : {}),
     };
+  }
+
+  private standing(i: Parameters<typeof placementOf>[0]): { placement?: Placement } {
+    const placement = placementOf(i, this.is3d);
+    return placement ? { placement } : {};
   }
 
   private stat(stat: StatKey<C>): number {
