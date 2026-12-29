@@ -16,7 +16,7 @@ import { effectiveTags, missingRequirements } from './rules/requirements';
 import { scopeOf } from './rules/view';
 import { buildStartRequest } from './start-request';
 import { SaveStore, collectChanges, placeAfter } from './state/store';
-import { isMovable, planTransfer, transferRefusal, type TransferKind } from './transfers';
+import { isMovable, planTransfer, transferOutcome, type TransferKind } from './transfers';
 
 /** Where an item is: carried by the player, lying at the current place, or on sale. */
 export type Where = 'player' | 'place' | 'shop';
@@ -930,31 +930,26 @@ export class Save<C extends GameContract> {
       throw new BackendError('precondition', 'quantity must be a whole number of at least 1.');
     }
     await this.ready();
-    const { view, index, playerCharInvGuid } = this.store;
+    const { view, index } = this.store;
     const order = { kind, item: typeof item === 'string' ? item : item.id, quantity };
     const ready = planTransfer(order, view, index, row => this.nameOf(row));
     if ('code' in ready) return failed(ready);
     const { row, request } = ready;
     if (this.starting.has(row.inventoryGuid)) return failed({ code: 'in_progress', message: 'Already in progress.' });
 
-    const carried = (): number =>
-      this.store.rows(i => i.parentInvGuid === playerCharInvGuid && i.resourceLevelId === row.resourceLevelId).reduce((n, i) => n + amount(i), 0);
-    const before = carried();
     this.starting.add(row.inventoryGuid);
     try {
       const answer = await this.backend.startProcess(request);
-      const refusal = transferRefusal(answer);
-      if (refusal) {
+      const outcome = transferOutcome(answer, ready);
+      if ('code' in outcome) {
         // Nothing moved, though the local check allowed it: what this page knows may be out of date.
         this.stale = true;
-        return failed(refusal);
+        return failed(outcome);
       }
       const result = await this.accept(answer, request.quantity);
       if (result.status === 'failed') return result;
       // The answer names rows on both sides of the move. Report it as the player sees it: what the bag gained or lost.
-      const delta = carried() - before;
-      const changes = delta ? [{ key: this.keyOfLevel.get(row.resourceLevelId), name: this.nameOf(row), delta }] : [];
-      return { ...result, changes };
+      return { ...result, changes: [{ key: this.keyOfLevel.get(row.resourceLevelId), name: this.nameOf(row), delta: outcome.bagDelta }] };
     } catch (e) {
       return await this.refusedOrThrow(e);
     } finally {

@@ -3,7 +3,7 @@ import { createSaves } from '../client';
 import { generateContract } from '../contract/generate';
 import type { GameContract } from '../contract/types';
 import { EntityStatus, NULL_GUID, ProcessType, ResourceType, WorkflowType } from '../domain';
-import type { GameConfig, GameState, Inventory, InventoryChange, Process, WorkflowDef } from '../domain';
+import type { GameConfig, GameState, Inventory, InventoryChange, Process, ResourceDef, WorkflowDef } from '../domain';
 import { BackendError } from '../errors';
 import { L579, LOC, PLAYER, inv, proc, start579 } from '../rules/__tests__/helpers';
 import { findWorkflow, game579Raw, game579Scenes } from '../testing/config-fixtures';
@@ -56,6 +56,9 @@ const bagWood = inv({ resourceLevelId: L579.wood, quantity: 6, parentInvGuid: PL
 /** `sawmill.produce` as a timed action the player collects. */
 const timed = (config: GameConfig): WorkflowDef =>
   Object.assign(findWorkflow(config, L579.sawmill, WorkflowType.Produce), { durationSecs: 10, autoAward: false });
+
+const findResource = (config: GameConfig, level: number): ResourceDef =>
+  config.resources.find(r => r.levels.some(l => l.resourceLevelId === level))!;
 
 async function rejection(p: Promise<unknown>): Promise<BackendError> {
   const e = await p.then(() => undefined, (x: unknown) => x);
@@ -153,6 +156,30 @@ describe('pick up and drop', () => {
     expect((await save.drop(dreamHere.inventoryGuid)).reason?.code).toBe('target_missing'); // it is not in the bag
     expect((await save.pickUp(dreamHere.inventoryGuid, { quantity: 5 })).reason?.code).toBe('quantity_out_of_range');
     expect(w.backend.calls).not.toContain('startProcess');
+  });
+
+  it('reports each move by itself when two of the same thing move at once', async () => {
+    const axes = ['axe-a', 'axe-b'].map(inventoryGuid =>
+      inv({ inventoryGuid, resourceLevelId: L579.axe1, rscType: ResourceType.Gear, parentInvGuid: LOC }),
+    );
+    const movable = (config: GameConfig): void => {
+      findResource(config, L579.axe1).meta = { canTx: 1 };
+    };
+    const w = world({ config: movable, extra: axes });
+    const answers: (() => void)[] = [];
+    w.backend.handlers.startProcess = req =>
+      new Promise(resolve => {
+        const row = axes.find(a => a.inventoryGuid === req.targetInvGuid)!;
+        const changes = [change(row, { quantity: 0, qtyChg: -1 }), change(row, { parentInvGuid: PLAYER, qtyChg: 1 })];
+        answers.push(() => resolve(proc({ processGuid: req.processGuid, procType: ProcessType.IsTransfer, changes })));
+      });
+    const save = await w.saves.new();
+    const moves = axes.map(a => save.pickUp(a.inventoryGuid));
+    await Promise.resolve();
+    answers.forEach(answer => answer());
+    const results = await Promise.all(moves);
+    expect(results.map(r => r.changes.map(c => [c.key, c.delta]))).toEqual([[['axe', 1]], [['axe', 1]]]);
+    expect(save.inventory.count('axe')).toBe(2);
   });
 
   describe.each([

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { EntityStatus } from '../domain';
+import { EntityStatus, ProcessType } from '../domain';
 import { FAILED_PROCESS_FALLBACK_MESSAGE } from '../domain/process-outcome';
-import { proc } from '../rules/__tests__/helpers';
-import { transferRefusal } from '../transfers';
+import { LOC, PLAYER, inv, proc } from '../rules/__tests__/helpers';
+import { transferOutcome, transferRefusal, type ReadyTransfer } from '../transfers';
 
 describe('transferRefusal', () => {
   const FULL = 'Destination has no space. Needs 1, 0 free of 20.';
@@ -42,5 +42,30 @@ describe('transferRefusal', () => {
 
   it('a failure without any text still has a message', () => {
     expect(refusal({ status: EntityStatus.Failed })).toEqual({ code: 'rejected', message: FAILED_PROCESS_FALLBACK_MESSAGE });
+  });
+});
+
+describe('transferOutcome', () => {
+  const ready = (destParentInvGuid: string): ReadyTransfer => ({
+    row: inv({ resourceLevelId: 1 }),
+    request: {
+      processGuid: 'p',
+      procType: ProcessType.IsTransfer,
+      targetInvGuid: 'item',
+      destParentInvGuid,
+      playerInvGuid: PLAYER,
+      locationInvGuid: LOC,
+      quantity: 3,
+    },
+  });
+
+  it('is what the bag gained or lost: the quantity asked for', () => {
+    expect(transferOutcome(proc({ processGuid: 'p' }), ready(PLAYER))).toEqual({ bagDelta: 3 });
+    expect(transferOutcome(proc({ processGuid: 'p' }), ready(LOC))).toEqual({ bagDelta: -3 });
+  });
+
+  it('is the reason when the server refused', () => {
+    const refused = proc({ processGuid: 'p', status: EntityStatus.Failed, errCode: 'none_left', errMsg: 'None left.' });
+    expect(transferOutcome(refused, ready(PLAYER))).toEqual({ code: 'none_left', message: 'None left.' });
   });
 });

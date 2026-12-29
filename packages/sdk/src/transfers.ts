@@ -88,3 +88,12 @@ export function transferRefusal(answer: Pick<Process, 'status' | 'errMsg' | 'err
   const message = text && (!code || CODES_WITH_TEXT.includes(code)) ? text : FAILED_PROCESS_FALLBACK_MESSAGE;
   return { code: code === 'item_not_found' ? 'target_missing' : code || 'rejected', message };
 }
+
+/**
+ * What an answer to a transfer means: refused, or how many the bag gained or lost. That is the quantity asked for, since
+ * the server moves all of it or nothing. Counting the bag before and after would mix up two moves on their way at once.
+ */
+export function transferOutcome(answer: Process, { request }: ReadyTransfer): { bagDelta: number } | Reason {
+  const intoBag = request.destParentInvGuid === request.playerInvGuid;
+  return transferRefusal(answer) ?? { bagDelta: intoBag ? request.quantity : -request.quantity };
+}
