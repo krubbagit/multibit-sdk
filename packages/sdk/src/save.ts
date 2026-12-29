@@ -3,7 +3,7 @@
 import type { ActionKey, GameContract, NavKey, PlaceKey, ResourceKey, StatKey, StoryKey } from './contract/types';
 import { EntityStatus, ProcessType, ResourceType, SpecType, WorkflowType, classifyProcess, newGuid } from './domain';
 import type { GameConfig, GameState, Guid, Inventory, InventoryChange, Process, ResourceTagDef, StartProcessRequest, WorkflowDef } from './domain';
-import { BackendError } from './errors';
+import { BackendError, type BackendErrorKind } from './errors';
 import { Places, type PlaceLoading } from './places';
 import type { GameBackend } from './port';
 import { predictRun, predictTransfer } from './predict';
@@ -232,7 +232,10 @@ type Checked<C extends GameContract> = Command<Snapshot, ActionResult<C>, Reason
 type Sending<C extends GameContract> = Step<ActionResult<C>>;
 /** Is told whether an earlier attempt may have happened. */
 type Applying<C extends GameContract> = (answer: Process, again?: boolean) => ActionResult<C> | Promise<ActionResult<C>>;
-/** Looks in what is confirmed for a call whose answer was lost, and gives its result when it happened. */
+/**
+ * Looks in what is confirmed for a call whose answer was lost, and gives its result when it happened. `isProof` goes with
+ * it: finding nothing then means that it did not.
+ */
 type Finding<C extends GameContract> = () => ActionResult<C> | undefined;
 
 /** Types that can start with no item to act on: what they make, or teach, is not there yet. */
@@ -251,6 +254,10 @@ const MAX_RETRY_MS = 30_000;
 const MAX_REPEATS = 5;
 /** How many calls may wait with `optimistic`, where nothing else slows the player down. */
 const MAX_WAITING = 50;
+
+const UNCONFIRMED: Reason = { code: 'unconfirmed', message: 'The connection was lost, so it is not known whether this happened.' };
+/** Reasons that tell how a call ended, also when it was a repeat that got the answer. */
+const SETTLED: readonly unknown[] = ['nothing_done', 'cancelled'];
 
 const own = (o: object, key: string): boolean => Object.prototype.hasOwnProperty.call(o, key);
 
@@ -654,11 +661,12 @@ export class Save<C extends GameContract> {
     request: StartProcessRequest,
     apply: Applying<C>,
     happened: Finding<C>,
-    predict?: (at: Snapshot) => Snapshot,
+    isProof: boolean,
+    predict: (at: Snapshot) => Snapshot,
   ): Sending<C> {
     const send = (): Promise<Process> => this.backend.startProcess(request);
     return this.optimistic
-      ? { predict, send: () => this.insist(send, apply, happened), apply: (result: ActionResult<C>) => result }
+      ? { predict, send: () => this.insist(send, apply, happened, isProof), apply: (result: ActionResult<C>) => result }
       : { send, apply, failed: e => this.refusedOrThrow(e) };
   }
 
@@ -667,8 +675,10 @@ export class Save<C extends GameContract> {
    * repeat after the first one, and with the same answer. Once it has forgotten that answer it refuses the repeat, or
    * fails. So only then does the save tell what happened; before, the first one could still be on its way.
    * When it did not happen, the save is read again before anybody is told.
+   * After a lost answer only that read can settle it. When it cannot be made, does not settle it (`isProof`), or there was
+   * no answer to any attempt, the outcome is not known: `unconfirmed`.
    */
-  private async insist(send: () => Promise<Process>, apply: Applying<C>, happened: Finding<C>): Promise<ActionResult<C>> {
+  private async insist(send: () => Promise<Process>, apply: Applying<C>, happened: Finding<C>, isProof: boolean): Promise<ActionResult<C>> {
     for (let n = 0, unsure = false; ; n++) {
       let result: ActionResult<C> | undefined;
       let error: unknown;
@@ -679,15 +689,22 @@ export class Save<C extends GameContract> {
         if (isRefusal(e) && !isPassing(e)) result = failed(reasonOf(e));
       }
       if (result && result.status !== 'failed') return result;
+      const isSettled = SETTLED.includes(result?.reason?.code);
       const look = result || n === MAX_REPEATS || !isPassing(error) || (unsure && (error as BackendError).kind === 'server');
       unsure ||= isLost(error);
       if (look) {
         await this.readAgain();
-        const found = unsure && result?.reason?.code !== 'nothing_done' && happened();
+        const found = unsure && !isSettled && !this.stale && happened();
         if (found) return found;
       }
-      if (result) return result;
-      await this.pause(error, n);
+      if (result) {
+        if (!unsure || isSettled) return result;
+        if (this.stale) throw unconfirmed(this.isOpen(this) ? 'unreachable' : 'precondition');
+        return isProof ? result : failed(UNCONFIRMED);
+      }
+      await this.pause(error, n).catch((e: unknown) => {
+        throw unsure && e instanceof BackendError ? unconfirmed(e.kind) : e;
+      });
     }
   }
 
@@ -726,6 +743,8 @@ export class Save<C extends GameContract> {
         const process = processes.find(p => p.processGuid === guid);
         return process && this.result(process, request.quantity, this.movedFrom(at.locationInvGuid));
       },
+      // An instant one leaves nothing to look for.
+      (workflow.durationSecs > 0 || workflow.durationTurns > 0) && !workflow.autoExec,
       shown => predictRun(shown, workflow, request, this.store.index, startMs),
     );
   }
@@ -1248,6 +1267,7 @@ export class Save<C extends GameContract> {
         return failed(refused);
       },
       () => this.found(ready),
+      true,
       shown => predictTransfer(shown, ready, index),
     );
   }
@@ -1329,6 +1349,8 @@ const isLost = (e: unknown): boolean => e instanceof BackendError && ['unreachab
 const isPassing = (e: unknown): boolean => isLost(e) || (isRefusal(e) && e.code === 'SaveBusy');
 
 const reasonOf = ({ code, kind, message }: BackendError): Reason => ({ code: code ?? kind, message });
+
+const unconfirmed = (kind: BackendErrorKind): BackendError => new BackendError(kind, UNCONFIRMED.message, UNCONFIRMED);
 
 const nothing = { changes: [], stories: [], stats: [], finished: [] };
 

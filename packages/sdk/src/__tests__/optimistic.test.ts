@@ -537,7 +537,7 @@ describe('optimistic: a call that does not get through', () => {
     }
     expect(await kindOf(calls[0])).toBe('unreachable');
     expect(await Promise.all(calls.slice(1).map(code))).toEqual(['not_sent', 'not_sent']);
-    expect(codes().map(c => c[2])).toEqual(['unreachable', 'not_sent', 'not_sent']);
+    expect(codes().map(c => c[2])).toEqual(['unconfirmed', 'not_sent', 'not_sent']);
     expect([sent.length, save.pending, where(save, 'axe').floor, where(save, 'lumber').floor]).toEqual([6, 0, ['axe:1'], ['floor:1']]);
   });
 
@@ -677,6 +677,81 @@ describe('optimistic: a call that does not get through', () => {
       sent[1].fail(no('rejected', 'cooldown'));
       expect(await call).toMatchObject({ status: 'active', processId: processGuid });
       expect([save.processes.map(p => p.id), undone]).toEqual([[processGuid], []]);
+    });
+  });
+
+  describe('when it cannot be known whether it happened', () => {
+    const unknown = { code: 'unconfirmed', message: expect.stringContaining('not known') };
+    const unreadable = (b: FakeBackend): void => {
+      b.handlers.loadGame = async () => {
+        throw offline();
+      };
+    };
+    const timed = (config: GameConfig): void => void Object.assign(findWorkflow(config, L579.wood, WorkflowType.Buy), { durationSecs: 10 });
+
+    it.each<[string, (save: AnySave) => Promise<unknown>, (s: Sent) => void]>([
+      ['a move', save => save.pickUp('axe'), s => s.answer({ status: EntityStatus.Failed, errCode: 'item_not_found' })],
+      ['a rejected move', save => save.pickUp('axe'), s => s.fail(no('rejected'))],
+      ['a run', save => save.run('wood.buy'), s => s.fail(no('rejected', 'cooldown'))],
+    ])('%s is refused on its repeat and the save cannot be read: throws, and is told as unconfirmed', async (_, make, refuse) => {
+      const { save, sent, backend, undone } = await open([axe(LOC)]);
+      const call = kindOf(make(save));
+      sent[0].fail(offline(), true);
+      await wait(1000);
+      unreadable(backend);
+      refuse(sent[1]);
+      expect(await call).toBe('unreachable');
+      expect(undone).toMatchObject([{ reason: unknown }]);
+      expect([save.pending, where(save, 'axe').bag]).toEqual([0, []]);
+    });
+
+    it.each(['in the pause', 'while the repeat is on its way'])('another save is opened %s: precondition, and unconfirmed', async when => {
+      const { save, saves, sent, undone } = await open([axe(LOC)]);
+      const call = kindOf(save.pickUp('axe'));
+      sent[0].fail(offline(), true);
+      await wait(when === 'in the pause' ? 10 : 1000);
+      await saves.new();
+      await wait(1000);
+      sent[1]?.fail(no('rejected'));
+      expect(await call).toBe('precondition');
+      expect(undone).toMatchObject([{ reason: unknown }]);
+    });
+
+    it('an instant run that is refused on its repeat, and is not among the processes, is failed as unconfirmed', async () => {
+      const { save, sent, undone } = await open();
+      const call = save.run('wood.buy');
+      sent[0].fail(offline());
+      await wait(1000);
+      sent[1].fail(no('rejected', 'cooldown'));
+      expect(await call).toMatchObject({ status: 'failed', reason: unknown });
+      expect(undone).toEqual([{ call: 'run', subject: 'wood.buy', reason: unknown }]);
+    });
+
+    it('one that takes time would be among them, so it keeps the reason of the server', async () => {
+      const { save, sent, codes } = await open([], { config: timed });
+      const call = save.run('wood.buy');
+      sent[0].fail(offline());
+      await wait(1000);
+      sent[1].fail(no('rejected', 'cooldown'));
+      expect(await code(call)).toBe('cooldown');
+      expect(codes()).toEqual([['run', 'wood.buy', 'cooldown']]);
+    });
+
+    it.each<[string, (s: Sent) => void, string]>([
+      ['signed out', s => s.fail(no('auth')), 'auth'],
+      ['the save stays busy', s => s.fail(no('rejected', 'SaveBusy')), 'rejected'],
+      ['no answer to any', s => s.fail(offline()), 'unreachable'],
+    ])('after a lost answer, %s: throws that, and is told as unconfirmed', async (_, end, kind) => {
+      const { save, sent, undone } = await open([axe(LOC)]);
+      const call = kindOf(save.pickUp('axe'));
+      sent[0].fail(offline());
+      for (let i = 1; i < 6; i++) {
+        await wait(16_000);
+        if (sent[i]) end(sent[i]);
+      }
+      expect(await call).toBe(kind);
+      expect(undone).toMatchObject([{ reason: unknown }]);
+      expect(where(save, 'axe').floor).toEqual(['axe:1']);
     });
   });
 
