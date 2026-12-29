@@ -16,7 +16,7 @@ import { requirementLines } from './rules/requirement-message';
 import { effectiveTags, missingRequirements } from './rules/requirements';
 import { isLive } from './rules/view';
 import { buildStartRequest } from './start-request';
-import { SaveStore, collectChanges, placeAfter } from './state/store';
+import { SaveStore, collectChanges, placeAfter, type Snapshot } from './state/store';
 import { isMovable, isUsableChest, planTransfer, transferRefusal, withoutOtherSide, type ReadyTransfer, type TransferOrder } from './transfers';
 
 /** Where an item is: carried by the player, lying at the current place, or on sale. */
@@ -266,18 +266,18 @@ export class Save<C extends GameContract> {
 
   /** The current turn of a turn-based game; 0 in a real-time one. */
   get turn(): number {
-    return this.store.currentTurn;
+    return this.store.shown.currentTurn;
   }
 
   /** The place the player is at. */
   get place(): Place<C> | undefined {
-    return this.placeOf(this.store.locationInvGuid);
+    const { shown } = this.store;
+    return this.placeOf(shown.locationInvGuid, shown);
   }
 
   /** The player's character: its level and all its stats with their maximum. */
   get player(): Item<C> | undefined {
-    const row = this.store.row(this.store.playerCharInvGuid);
-    return row && this.item(row, 'player');
+    return this.playerIn(this.store.shown);
   }
 
   /**
@@ -285,17 +285,19 @@ export class Save<C extends GameContract> {
    * itself on arrival. Then `run` one of the player's `CombatMove` actions and call `foeTurn()`, in turns.
    */
   foes(): Item<C>[] {
-    return this.fighting().map(i => this.item(i, 'player'));
+    const { shown } = this.store;
+    return this.fighting(shown).map(i => this.item(i, 'player', shown));
   }
 
   /** The stories that play on arrival at the current place, in order. Empty when they could not be read. */
   stories(): PlaceStory<C>[] {
-    const { index, locationInvGuid, playerCharInvGuid } = this.store;
+    const { index, shown } = this.store;
+    const { locationInvGuid, playerCharInvGuid } = shown;
     return (this.places.arrivalStories.get(locationInvGuid ?? '') ?? []).map(s => ({
       ...this.story(s.resourceId, s.name || index.resource(s.resourceId)?.name || ''),
       once: s.once,
       loops: s.loops,
-      seen: this.store.rows(
+      seen: shown.rows(
         i => i.parentInvGuid === playerCharInvGuid && index.level(i.resourceLevelId)?.resourceId === s.resourceId,
       ).length > 0,
     }));
@@ -306,7 +308,8 @@ export class Save<C extends GameContract> {
    * `createClient`). Undefined when it was not read. Makes no request.
    */
   peek(place: PlaceKey<C>): PlacePreview<C> | undefined {
-    for (const [guid, { row = this.store.row(guid), items }] of this.places.known) {
+    const { shown } = this.store;
+    for (const [guid, { row = shown.row(guid), items }] of this.places.known) {
       if (!row || this.keyOfLevel.get(row.resourceLevelId) !== place) continue;
       return {
         key: place,
@@ -314,7 +317,7 @@ export class Save<C extends GameContract> {
         from: 'save',
         ...(row.fullImgPath ? { imageUrl: row.fullImgPath } : {}),
         items: items
-          .filter(i => i.parentInvGuid === guid && i.inventoryGuid !== this.store.playerCharInvGuid && !i.inShop && isLive(i))
+          .filter(i => i.parentInvGuid === guid && i.inventoryGuid !== shown.playerCharInvGuid && !i.inShop && isLive(i))
           .map(i => this.look(i)),
       };
     }
@@ -343,14 +346,19 @@ export class Save<C extends GameContract> {
 
   /** The navigation items at the current place, also those the player cannot use yet. */
   navs(): Nav<C>[] {
-    const { index, locationInvGuid } = this.store;
+    return this.navsIn(this.store.shown);
+  }
+
+  private navsIn(at: Snapshot): Nav<C>[] {
+    const { index } = this.store;
+    const { locationInvGuid } = at;
     const found: Nav<C>[] = [];
-    for (const row of this.store.rows(i => !!locationInvGuid && i.parentInvGuid === locationInvGuid && !i.inShop)) {
+    for (const row of at.rows(i => !!locationInvGuid && i.parentInvGuid === locationInvGuid && !i.inShop)) {
       for (const workflow of index.level(row.resourceLevelId)?.workflows ?? []) {
         const action = this.keyOfWorkflow.get(workflow.workflowGuid);
         if (!action || !own(this.contract.navs, action)) continue;
         const { to, toName } = this.contract.navs[action];
-        const check = this.check(workflow, row.inventoryGuid);
+        const check = this.check(workflow, row.inventoryGuid, at);
         found.push({
           action: action as string as NavKey<C>,
           target: row.inventoryGuid,
@@ -379,21 +387,23 @@ export class Save<C extends GameContract> {
 
   /** What is running. Computed from the server's clock at each read, so read it again to redraw a timer. */
   get processes(): RunningProcess<C>[] {
-    return this.store.processes
+    const { shown } = this.store;
+    return shown.processes
       .filter(p => p.status === EntityStatus.Active || p.status === EntityStatus.Completed)
-      .map(p => this.describe(p));
+      .map(p => this.describe(p, shown));
   }
 
   /** Every action that would start now, by the same rules `run` checks. The server has the last word. */
   available(): AvailableAction<C>[] {
+    const { index, shown } = this.store;
     const found: AvailableAction<C>[] = [];
     for (const action of Object.keys(this.contract.actions) as ActionKey<C>[]) {
-      const workflow = this.store.index.workflow(this.contract.actions[action].workflowGuid);
+      const workflow = index.workflow(this.contract.actions[action].workflowGuid);
       if (!workflow) continue;
-      const check = this.check(workflow, undefined);
+      const check = this.check(workflow, undefined, shown);
       if ('code' in check) continue;
       const stock = check.target && check.target.quantity > 0 ? check.target.quantity : 1;
-      found.push({ action, max: Math.min(stock, affordableExecutions(workflow, this.store.index, this.store.view)) });
+      found.push({ action, max: Math.min(stock, affordableExecutions(workflow, index, shown)) });
     }
     return found;
   }
@@ -410,7 +420,8 @@ export class Save<C extends GameContract> {
     }
     await this.ready();
 
-    const check = this.check(workflow, options.target);
+    const at = this.store.confirmed;
+    const check = this.check(workflow, options.target, at);
     if ('code' in check) return failed(check);
     // The request is clamped to what the target row holds. Say so instead of quietly running fewer.
     const most = clampQuantity(quantity, check.target);
@@ -420,13 +431,12 @@ export class Save<C extends GameContract> {
     const lock = check.target?.inventoryGuid ?? workflow.workflowGuid;
     if (this.starting.has(lock)) return failed({ code: 'in_progress', message: 'Already in progress.' });
 
-    const view = this.store.view;
     const request = buildStartRequest({
       ...check,
       quantity,
-      playerInvGuid: view.playerCharInvGuid,
-      locationInvGuid: view.locationInvGuid,
-      currentTurn: view.currentTurn,
+      playerInvGuid: at.playerCharInvGuid,
+      locationInvGuid: at.locationInvGuid,
+      currentTurn: at.currentTurn,
     });
     this.starting.add(lock);
     try {
@@ -449,25 +459,25 @@ export class Save<C extends GameContract> {
     this.starting.add(lock);
     try {
       const moves: FoeMove<C>[] = [];
-      for (const { inventoryGuid } of this.fighting()) {
+      for (const { inventoryGuid } of this.fighting(this.store.confirmed)) {
         this.assertOpen();
-        const row = this.fighting().find(i => i.inventoryGuid === inventoryGuid); // gone when the player was beaten
+        const at = this.store.confirmed;
+        const row = this.fighting(at).find(i => i.inventoryGuid === inventoryGuid); // gone when the player was beaten
         const known = row ? (this.store.index.level(row.resourceLevelId)?.workflows ?? []) : [];
         const options = known.filter(w => w.workflowType === WorkflowType.CombatMove && w.status === EntityStatus.Active);
         const workflow = options[Math.floor(Math.random() * options.length)];
         if (!row || !workflow) continue;
-        const foe = this.item(row, 'player');
-        const { view } = this.store;
+        const foe = this.item(row, 'player', at);
         const request = buildStartRequest({
           workflow,
-          target: this.store.row(view.playerCharInvGuid),
+          target: at.row(at.playerCharInvGuid),
           quantity: 1,
           playerInvGuid: inventoryGuid,
-          locationInvGuid: view.locationInvGuid,
-          currentTurn: view.currentTurn,
+          locationInvGuid: at.locationInvGuid,
+          currentTurn: at.currentTurn,
           isEnMv: true,
         });
-        const before = this.player?.stats as { readonly [stat: string]: { readonly value: number } | undefined } | undefined;
+        const before = this.playerIn(at)?.stats as { readonly [stat: string]: { readonly value: number } | undefined } | undefined;
         let result: ActionResult<C>;
         try {
           result = this.toldApart(await this.accept(await this.backend.startProcess(request), 1), before);
@@ -493,13 +503,14 @@ export class Save<C extends GameContract> {
 
   /** Ends the turn of a turn-based game. One result per process the turn moved. */
   async endTurn(): Promise<ActionResult<C>[]> {
-    if (!this.store.view.isTurnBased) throw new BackendError('precondition', 'This game has no turns.');
+    if (!this.store.shown.isTurnBased) throw new BackendError('precondition', 'This game has no turns.');
     await this.ready();
     try {
-      const place = this.store.locationInvGuid;
+      const place = this.store.confirmed.locationInvGuid;
       const result = await this.backend.endTurn();
       this.store.applyEndTurn(result, this.backend.clock.now());
       await this.followPlayer(place);
+      this.store.publish();
       return this.results(result.processes, place);
     } catch (e) {
       throw await this.lost(e);
@@ -510,11 +521,12 @@ export class Save<C extends GameContract> {
   async catchUp(): Promise<ActionResult<C>[]> {
     await this.ready();
     try {
-      const place = this.store.locationInvGuid;
+      const place = this.store.confirmed.locationInvGuid;
       const processes = await this.backend.catchUp();
       const now = this.backend.clock.now();
       for (const p of processes) this.store.apply(p, now);
       await this.followPlayer(place);
+      this.store.publish();
       return this.results(processes, place);
     } catch (e) {
       throw await this.lost(e);
@@ -523,17 +535,17 @@ export class Save<C extends GameContract> {
 
   /** @internal reads what lies at the current place, which the save itself does not carry */
   async loadPlace(): Promise<void> {
-    this.assertOpen();
-    const place = this.store.locationInvGuid;
-    if (place) this.store.setLocationInventory(await this.places.read(place, this.store.row(place)));
+    this.store.confirmed = await this.withPlace(this.store.confirmed);
+    this.store.publish();
   }
 
   /** @internal starts reading ahead from the current place; nothing waits for it */
   prefetch(): void {
     this.prefetching = this.prefetching.then(async () => {
-      const here = this.store.locationInvGuid;
+      const { confirmed } = this.store;
+      const here = confirmed.locationInvGuid;
       if (!here) return;
-      const targets = this.navs().map(n => this.store.index.workflow(this.contract.actions[n.action].workflowGuid)?.destNodeId);
+      const targets = this.navsIn(confirmed).map(n => this.store.index.workflow(this.contract.actions[n.action].workflowGuid)?.destNodeId);
       await this.places.prefetch(here, targets.filter(id => id !== undefined), () => this.isOpen(this));
     });
   }
@@ -553,18 +565,18 @@ export class Save<C extends GameContract> {
   }
 
   /** Every way an action can be refused before a request is worth sending. */
-  private check(workflow: WorkflowDef, targetId: string | undefined): Ready | Reason {
-    const { index, view } = this.store;
-    const candidates = this.targets(workflow);
+  private check(workflow: WorkflowDef, targetId: string | undefined, at: Snapshot): Ready | Reason {
+    const { index } = this.store;
+    const candidates = this.targets(workflow, at);
     const target = targetId === undefined ? candidates[0] : candidates.find(i => i.inventoryGuid === targetId);
-    const blocked = this.blocked(workflow, target);
+    const blocked = this.blocked(workflow, target, at);
     if (blocked) return blocked;
     if (!target && (targetId !== undefined || !TARGETLESS.includes(workflow.workflowType))) {
       const name = index.level(workflow.resourceLevelId)?.name ?? 'The item';
       return { code: 'target_missing', message: `${name} is not here.` };
     }
 
-    const busy = view.processes.some(
+    const busy = at.processes.some(
       p =>
         target !== undefined &&
         p.targetInvGuid === target.inventoryGuid &&
@@ -573,7 +585,7 @@ export class Save<C extends GameContract> {
     );
     if (busy) return { code: 'in_progress', message: 'Already in progress.' };
 
-    const cooldown = cooldownRemaining(workflow, target?.inventoryGuid, view, this.backend.clock.now());
+    const cooldown = cooldownRemaining(workflow, target?.inventoryGuid, at, this.backend.clock.now());
     if (cooldown.remaining > 0) {
       const unit = cooldown.unit === 'turns' ? 'turn' : 'second';
       return {
@@ -582,7 +594,7 @@ export class Save<C extends GameContract> {
       };
     }
 
-    const missing = missingRequirements(workflow, index, view);
+    const missing = missingRequirements(workflow, index, at);
     if (missing.length > 0) {
       const [without, needed] = [true, false].map(not => requirementLines(missing, index).filter(l => l.startsWith('Must not') === not));
       const message = [...(needed.length > 0 ? [`You need: ${needed.join(', ')}.`] : []), ...without.map(l => `${l}.`)].join(' ');
@@ -592,33 +604,33 @@ export class Save<C extends GameContract> {
     let inputs: Inventory[] | undefined;
     const capability = workflow.workflowType === WorkflowType.Harvest ? requiredCapability(workflow) : undefined;
     if (capability) {
-      const gear = capableGear(workflow, index, view);
+      const gear = capableGear(workflow, index, at);
       if (!gear) return { code: 'missing_gear', message: `You need gear with ${capability.tagName}.` };
       inputs = [gear];
     }
     return { workflow, target, inputs };
   }
 
-  private fighting(): Inventory[] {
-    return this.store.rows(
-      i => i.parentInvGuid === this.store.playerCharInvGuid && i.rscType === ResourceType.Enemy && i.status !== EntityStatus.Completed,
+  private fighting(at: Snapshot): Inventory[] {
+    return at.rows(
+      i => i.parentInvGuid === at.playerCharInvGuid && i.rscType === ResourceType.Enemy && i.status !== EntityStatus.Completed,
     );
   }
 
   /** Starts the built-in client never offers. The server would take most of them. */
-  private blocked(workflow: WorkflowDef, target: Inventory | undefined): Reason | undefined {
-    const { index, playerCharInvGuid } = this.store;
+  private blocked(workflow: WorkflowDef, target: Inventory | undefined, at: Snapshot): Reason | undefined {
+    const { index } = this.store;
     switch (workflow.workflowType) {
       case WorkflowType.CombatMove:
-        return this.fighting().length > 0 ? undefined : { code: 'no_foe', message: 'There is nobody to fight.' };
+        return this.fighting(at).length > 0 ? undefined : { code: 'no_foe', message: 'There is nobody to fight.' };
       case WorkflowType.Attack:
-        return this.fighting().length > 0 ? { code: 'in_fight', message: 'Finish the fight you are in first.' } : undefined;
+        return this.fighting(at).length > 0 ? { code: 'in_fight', message: 'Finish the fight you are in first.' } : undefined;
       case WorkflowType.Learn:
       case WorkflowType.Research: {
         const wanted = index.level(workflow.resourceLevelId);
-        const has = this.store.rows(i => {
+        const has = at.rows(i => {
           const level = index.level(i.resourceLevelId);
-          return i.parentInvGuid === playerCharInvGuid && !!wanted && level?.resourceId === wanted.resourceId && level.level >= wanted.level;
+          return i.parentInvGuid === at.playerCharInvGuid && !!wanted && level?.resourceId === wanted.resourceId && level.level >= wanted.level;
         });
         return has.length > 0 ? { code: 'already_done', message: `You already have ${this.nameOf(has[0])}.` } : undefined;
       }
@@ -634,41 +646,41 @@ export class Save<C extends GameContract> {
   }
 
   /** Rows the action can be used on: what is here first, then what the player carries, and last what someone else holds. */
-  private targets(workflow: WorkflowDef): Inventory[] {
-    const { index, view } = this.store;
+  private targets(workflow: WorkflowDef, at: Snapshot): Inventory[] {
+    const { index } = this.store;
     const ofLevel = (i: Inventory): boolean => i.resourceLevelId === workflow.resourceLevelId;
     // A build makes a new thing. The server takes no target for it, even when one already stands here.
     if (workflow.workflowType === WorkflowType.Build) return [];
     if (workflow.workflowType === WorkflowType.CombatMove) {
       // The move belongs to the player's character or to gear in the bag; what it is used on is a foe.
-      const { playerCharInvGuid } = view;
-      const mine = this.store.rows(
+      const { playerCharInvGuid } = at;
+      const mine = at.rows(
         i => ofLevel(i) && i.rscType !== ResourceType.Enemy && (i.inventoryGuid === playerCharInvGuid || i.parentInvGuid === playerCharInvGuid),
       );
-      return mine.length > 0 ? this.fighting() : [];
+      return mine.length > 0 ? this.fighting(at) : [];
     }
-    if (workflow.workflowType === WorkflowType.Buy) return buyList(view, index).filter(ofLevel);
-    if (workflow.workflowType === WorkflowType.Sell) return sellList(view, index).filter(ofLevel);
-    const order = [view.locationInvGuid ?? '', view.playerCharInvGuid, undefined];
-    const rank = ({ parentInvGuid: at }: Inventory): number => (order.includes(at) ? order.indexOf(at) : order.length);
+    if (workflow.workflowType === WorkflowType.Buy) return buyList(at, index).filter(ofLevel);
+    if (workflow.workflowType === WorkflowType.Sell) return sellList(at, index).filter(ofLevel);
+    const order = [at.locationInvGuid ?? '', at.playerCharInvGuid, undefined];
+    const rank = ({ parentInvGuid: holder }: Inventory): number => (order.includes(holder) ? order.indexOf(holder) : order.length);
     // A turned-in quest and a beaten foe stay as rows. They are over.
     const once = workflow.workflowType === WorkflowType.Complete || workflow.workflowType === WorkflowType.Attack;
     const over = (i: Inventory): boolean => once && i.status === EntityStatus.Completed;
     // What is in a chest has to be taken out first. The server would use it up where it lies.
-    const inChest = ({ parentInvGuid: at }: Inventory): boolean =>
-      at !== undefined && index.level(this.store.row(at)?.resourceLevelId ?? -1)?.rscType === ResourceType.Chest;
-    return this.store.rows(i => ofLevel(i) && !inChest(i) && !i.inShop && !over(i)).sort((a, b) => rank(a) - rank(b));
+    const inChest = ({ parentInvGuid: holder }: Inventory): boolean =>
+      holder !== undefined && index.level(at.row(holder)?.resourceLevelId ?? -1)?.rscType === ResourceType.Chest;
+    return at.rows(i => ofLevel(i) && !inChest(i) && !i.inShop && !over(i)).sort((a, b) => rank(a) - rank(b));
   }
 
   private async collectOnce(processId: Guid): Promise<ActionResult<C>> {
     await this.ready();
-    const { index } = this.store;
-    const process = this.store.processes.find(p => p.processGuid === processId);
+    const { index, confirmed } = this.store;
+    const process = confirmed.processes.find(p => p.processGuid === processId);
     if (!process) throw new BackendError('precondition', `Unknown process ${processId}.`);
-    if (!this.describe(process).due) return this.result({ ...process, changes: [] }, process.quantity);
+    if (!this.describe(process, confirmed).due) return this.result({ ...process, changes: [] }, process.quantity);
 
     const now = this.backend.clock.now();
-    const request = completionRequest(process, index, now, this.store.observedAt.get(processId) ?? now, true);
+    const request = completionRequest(process, index, now, confirmed.observedAt.get(processId) ?? now, true);
     try {
       const answer = await this.backend.advanceProcess(processId, request);
       if (answer.status === EntityStatus.Active) this.retryLater(processId);
@@ -678,7 +690,10 @@ export class Save<C extends GameContract> {
       if (e instanceof BackendError && e.kind === 'rejected') {
         // Busy means ask again; any other refusal is final and would only repeat.
         if (e.code === 'SaveBusy') this.retryLater(processId);
-        else this.store.dropProcess(processId);
+        else {
+          this.store.dropProcess(processId);
+          this.store.publish();
+        }
       }
       return await this.refusedOrThrow(e);
     }
@@ -692,10 +707,11 @@ export class Save<C extends GameContract> {
 
   /** Applies an answer to a start, a collect or a transfer. */
   private async accept(p: Process, quantity: number, moved?: ReadyTransfer): Promise<ActionResult<C>> {
-    const place = this.store.locationInvGuid;
-    const rows = collectChanges(p, this.store.held);
+    const { locationInvGuid: place, held } = this.store.confirmed;
+    const rows = collectChanges(p, held);
     this.store.apply(p, this.backend.clock.now());
     await this.followPlayer(place);
+    this.store.publish();
     // The engine answers a start it could not pay for with Awarded, quantity 0 and no changes (a Produce whose inputs
     // another tab spent). The local check let it through, so what this page knows is out of date: read it again.
     if (p.status === EntityStatus.Awarded && p.quantity === 0 && rows.length === 0) {
@@ -716,23 +732,24 @@ export class Save<C extends GameContract> {
 
   /** The place an answer took the player to, when that is not where they were. */
   private arrival(p: Process, before: Guid | undefined): Guid | undefined {
-    const after = placeAfter(collectChanges(p), this.store.playerCharInvGuid);
+    const after = placeAfter(collectChanges(p), this.store.confirmed.playerCharInvGuid);
     return after === before ? undefined : after;
   }
 
-  private placeOf(guid: Guid | undefined): Place<C> | undefined {
-    const row = guid ? this.store.row(guid) : undefined;
+  private placeOf(guid: Guid | undefined, at: Snapshot): Place<C> | undefined {
+    const row = guid ? at.row(guid) : undefined;
     return row && { key: this.keyOfLevel.get(row.resourceLevelId) as string as PlaceKey<C> | undefined, name: this.nameOf(row) };
   }
 
   /** After travel, reads the new place. The move itself has happened, so a failed read is retried later. */
   private async followPlayer(before: Guid | undefined): Promise<void> {
-    const now = this.store.locationInvGuid;
+    const { confirmed } = this.store;
+    const now = confirmed.locationInvGuid;
     if (now === before) return;
     try {
       // The answer to a trip has the new place in it. The answer to a defeat does not, so read the save.
-      if (now && !this.store.row(now)) await this.reload();
-      else await this.loadPlace();
+      if (now && !confirmed.row(now)) await this.reload();
+      else this.store.confirmed = await this.withPlace(confirmed);
       this.prefetch();
     } catch {
       this.stale = true;
@@ -766,19 +783,27 @@ export class Save<C extends GameContract> {
 
   private async ready(): Promise<void> {
     this.assertOpen();
-    if (this.stale) await this.reload();
+    if (!this.stale) return;
+    await this.reload();
+    this.store.publish();
   }
 
+  /** Reads the save and its place, and writes both at once: what is known never has a place with nothing in it. */
   private async reload(): Promise<void> {
     this.assertOpen();
     const state = await this.backend.loadGame(this.id);
-    this.store.reset(state, this.backend.clock.now());
-    await this.loadPlace();
+    this.store.confirmed = await this.withPlace(this.store.snapshot(state, this.backend.clock.now()));
     this.stale = false;
   }
 
-  private describe(p: Process): RunningProcess<C> {
-    const { index, currentTurn } = this.store;
+  private async withPlace(at: Snapshot): Promise<Snapshot> {
+    this.assertOpen();
+    const place = at.locationInvGuid;
+    return place ? at.withPlace(await this.places.read(place, at.row(place))) : at;
+  }
+
+  private describe(p: Process, at: Snapshot): RunningProcess<C> {
+    const { index } = this.store;
     const now = this.backend.clock.now();
     const workflow = workflowOf(p, index);
     const totals = effectiveTotals(p, workflow);
@@ -787,10 +812,10 @@ export class Save<C extends GameContract> {
     if (p.status === EntityStatus.Completed) {
       [progress, remaining] = [1, 0];
     } else if (index.config.isTurnBased || p.procType === ProcessType.IsTurnBased) {
-      remaining = Math.max(0, p.startTurn + totals.totalTurns - currentTurn);
+      remaining = Math.max(0, p.startTurn + totals.totalTurns - at.currentTurn);
       progress = totals.totalTurns > 0 ? 1 - remaining / totals.totalTurns : 1;
     } else {
-      const timing = processProgress(p, now, this.store.observedAt.get(p.processGuid) ?? now, workflow);
+      const timing = processProgress(p, now, at.observedAt.get(p.processGuid) ?? now, workflow);
       progress = timing.fraction;
       remaining = Math.max(0, Math.ceil(totals.totalSeconds - timing.elapsedSeconds));
     }
@@ -816,7 +841,7 @@ export class Save<C extends GameContract> {
     const rows = all.filter(row => row.inventoryGuid !== arrived);
     const changes = this.changes(moved ? withoutOtherSide(rows, moved) : rows);
     const got = { changes, stories: this.storiesGot(rows), stats: this.statChanges(rows), finished: this.finished(rows) };
-    const place = this.placeOf(arrived);
+    const place = this.placeOf(arrived, this.store.confirmed);
     const message = p.warnMsg ?? p.infoMsg;
     if (p.status === EntityStatus.Cancelled) {
       return { ...base, status: 'failed', ...got, reason: { code: 'cancelled', message: message ?? 'The action was cancelled.' } };
@@ -828,7 +853,7 @@ export class Save<C extends GameContract> {
 
   private storiesGot(rows: readonly InventoryChange[]): Story<C>[] {
     const got = rows.filter(
-      r => r.rscType === ResourceType.Lore && r.parentInvGuid === this.store.playerCharInvGuid && (r.qtyChg ?? 0) > 0,
+      r => r.rscType === ResourceType.Lore && r.parentInvGuid === this.store.confirmed.playerCharInvGuid && (r.qtyChg ?? 0) > 0,
     );
     return got.map(r => this.story(this.store.index.level(r.resourceLevelId)?.resourceId ?? r.rscId, this.nameOf(r)));
   }
@@ -844,7 +869,7 @@ export class Save<C extends GameContract> {
    */
   private toldApart(result: ActionResult<C>, before: { readonly [stat: string]: { readonly value: number } | undefined } | undefined): ActionResult<C> {
     if (!result.place || !before) return result;
-    const me = this.store.playerCharInvGuid;
+    const me = this.store.confirmed.playerCharInvGuid;
     const stats = result.stats.flatMap((change): StatChange<C>[] => {
       const had = before[change.stat]?.value;
       if (change.of !== me || change.delta <= 0 || had === undefined) return [change];
@@ -876,7 +901,7 @@ export class Save<C extends GameContract> {
 
   /** One entry per resource, bag and place apart: an answer can touch several stacks of the same thing. */
   private changes(rows: readonly InventoryChange[]): Change<C>[] {
-    const { playerCharInvGuid, locationInvGuid } = this.store;
+    const { playerCharInvGuid, locationInvGuid } = this.store.confirmed;
     const merged = new Map<string, { key: ResourceKey<C> | undefined; name: string; delta: number; at?: 'place'; leveledUpTo?: number }>();
     for (const row of rows) {
       if (row.inShop || (!row.qtyChg && !row.leveledUpTo)) continue; // a shop's stock is not the player's
@@ -893,32 +918,39 @@ export class Save<C extends GameContract> {
   }
 
   private count(resource: ResourceKey<C>): number {
-    const player = this.store.playerCharInvGuid;
-    return this.store
-      .rows(i => i.parentInvGuid === player && this.keyOfLevel.get(i.resourceLevelId) === resource)
+    const { shown } = this.store;
+    return shown
+      .rows(i => i.parentInvGuid === shown.playerCharInvGuid && this.keyOfLevel.get(i.resourceLevelId) === resource)
       .reduce((sum, i) => sum + amount(i), 0);
   }
 
   private list(where: Where): Item<C>[] {
-    const { view, index, playerCharInvGuid, locationInvGuid } = this.store;
+    const { index, shown } = this.store;
+    const { playerCharInvGuid, locationInvGuid } = shown;
     let rows: Inventory[];
-    if (where === 'shop') rows = buyList(view, index);
-    else if (where === 'player') rows = this.store.rows(i => i.parentInvGuid === playerCharInvGuid);
+    if (where === 'shop') rows = buyList(shown, index);
+    else if (where === 'player') rows = shown.rows(i => i.parentInvGuid === playerCharInvGuid);
     else {
-      rows = this.store.rows(
+      rows = shown.rows(
         i => i.parentInvGuid === locationInvGuid && !!locationInvGuid && !i.inShop && i.inventoryGuid !== playerCharInvGuid,
       );
     }
-    return rows.map(i => this.item(i, where));
+    return rows.map(i => this.item(i, where, shown));
   }
 
   private contents(chest: Guid): Item<C>[] {
-    const row = this.store.row(chest);
-    if (!row || !isUsableChest(row, this.store, this.store.index)) return [];
-    return this.store.rows(i => i.parentInvGuid === chest && !i.inShop).map(i => this.item(i, 'chest'));
+    const { index, shown } = this.store;
+    const row = shown.row(chest);
+    if (!row || !isUsableChest(row, shown, index)) return [];
+    return shown.rows(i => i.parentInvGuid === chest && !i.inShop).map(i => this.item(i, 'chest', shown));
   }
 
-  private item(i: Inventory, where: Where | 'chest'): Item<C> {
+  private playerIn(at: Snapshot): Item<C> | undefined {
+    const row = at.row(at.playerCharInvGuid);
+    return row && this.item(row, 'player', at);
+  }
+
+  private item(i: Inventory, where: Where | 'chest', at: Snapshot): Item<C> {
     const { index } = this.store;
     const tags = i.tags.flatMap(t => {
       const stat = this.statOf(t);
@@ -933,8 +965,8 @@ export class Save<C extends GameContract> {
       ...(where === 'player' && isMovable('drop', i, index) ? { canDrop: true as const } : {}),
       ...(where === 'player' && isMovable('put', i, index) ? { canPut: true as const } : {}),
       ...(where === 'chest' && isMovable('take', i, index) ? { canTake: true as const } : {}),
-      ...(isUsableChest(i, this.store, index)
-        ? { chest: { used: spaceUsed(i.inventoryGuid, 'chest', this.store.view.items, index), cap: index.level(i.resourceLevelId)?.cap ?? 0 } }
+      ...(isUsableChest(i, at, index)
+        ? { chest: { used: spaceUsed(i.inventoryGuid, 'chest', at.items, index), cap: index.level(i.resourceLevelId)?.cap ?? 0 } }
         : {}),
       ...(i.status === EntityStatus.Completed && FINISHABLE.includes(i.rscType) ? { done: true as const } : {}),
       ...(tags.length > 0 ? { stats: Object.fromEntries(tags) as Item<C>['stats'] } : {}),
@@ -974,8 +1006,8 @@ export class Save<C extends GameContract> {
       throw new BackendError('precondition', 'quantity must be a whole number of at least 1.');
     }
     await this.ready();
-    const { view, index } = this.store;
-    const ready = planTransfer(order, view, index, row => this.nameOf(row));
+    const { confirmed, index } = this.store;
+    const ready = planTransfer(order, confirmed, index, row => this.nameOf(row));
     if ('code' in ready) return failed(ready);
     const { row, request } = ready;
     if (this.starting.has(row.inventoryGuid)) return failed({ code: 'in_progress', message: 'Already in progress.' });
@@ -1012,7 +1044,8 @@ export class Save<C extends GameContract> {
   private stat(stat: StatKey<C>): number {
     if (!own(this.contract.stats, stat)) throw new BackendError('precondition', `"${stat}" is not a stat of this contract.`);
     const { tagId } = this.contract.stats[stat];
-    return this.store.row(this.store.playerCharInvGuid)?.tags.find(t => t.tagId === tagId)?.value ?? 0;
+    const { shown } = this.store;
+    return shown.row(shown.playerCharInvGuid)?.tags.find(t => t.tagId === tagId)?.value ?? 0;
   }
 
   private nameOf(row: Inventory): string {

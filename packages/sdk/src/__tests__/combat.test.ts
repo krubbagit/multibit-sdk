@@ -5,6 +5,7 @@ import { generateContract } from '../contract/generate';
 import { EntityStatus, ResourceType, SpecType, WorkflowType } from '../domain';
 import type { Inventory, InventoryChange, Process, ResourceTagDef, StartProcessRequest } from '../domain';
 import { LOC, PLAYER, inv, proc } from '../rules/__tests__/helpers';
+import { shownDuring } from '../testing/deferred';
 import { FakeBackend, sampleState } from '../testing/fake-backend';
 import { mapGameConfig } from '../wire';
 
@@ -222,6 +223,16 @@ describe('a defeat answered without the new place', () => {
     expect(move.result.place?.key).toBe('home');
     expect(w.save.place?.key).toBe('home');
     expect(w.save.foes()).toEqual([]);
+  });
+
+  it('is shown in one step, place and foes together', async () => {
+    const far = inv({ inventoryGuid: 'far-guid', resourceLevelId: L.home, rscType: ResourceType.Location });
+    const beaten = heroRow(50, { parentInvGuid: 'far-guid', status: EntityStatus.Completed });
+    const w = await open([wisp('w', PLAYER)], () => ({ changes: [chg(beaten), chg(wisp('w', PLAYER, 15, { quantity: 0 }))] }));
+    w.backend.handlers.loadGame = async () => sampleState({ inventory: [far, beaten] });
+    w.backend.handlers.inventoryForLocation = async () => [bag(L.marks, ResourceType.Currency, { parentInvGuid: 'far-guid' })];
+    const look = () => [w.save.place?.key, w.save.inventory.list('place').length, w.save.foes().length, w.save.player?.stats?.health?.value];
+    expect(await shownDuring(w.save.foeTurn(), look)).toEqual([['road', 0, 1, 100], ['home', 1, 0, 50]]);
   });
 });
 

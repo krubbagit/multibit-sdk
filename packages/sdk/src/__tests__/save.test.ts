@@ -7,6 +7,7 @@ import type { GameConfig, GameState, Inventory, InventoryChange, Process, Resour
 import { BackendError } from '../errors';
 import { L579, LOC, PLAYER, inv, proc, start579 } from '../rules/__tests__/helpers';
 import { findWorkflow, game579Raw, game579Scenes } from '../testing/config-fixtures';
+import { shownDuring } from '../testing/deferred';
 import { FakeBackend, sampleState } from '../testing/fake-backend';
 
 const T0 = 1_800_000_000_000;
@@ -905,6 +906,108 @@ describe('travel', () => {
     expect(trip).toMatchObject({ status: 'awarded', place: { key: 'overlook' }, stories: [{ key: 'theWoodcuttersDream' }] });
     expect(argsOf(backend, 'inventoryForLocation')).toEqual([OVERLOOK]);
     expect(save.place?.key).toBe('overlook');
+  });
+});
+
+describe('what is shown while a call runs', () => {
+  const OVERLOOK = 'overlook-guid';
+  const overlook = inv({ inventoryGuid: OVERLOOK, resourceLevelId: 30748, rscType: ResourceType.Location });
+  const stone = inv({ resourceLevelId: L579.stone, parentInvGuid: OVERLOOK });
+  type AnySave = Awaited<ReturnType<ReturnType<typeof world>['saves']['new']>>;
+  const look = (save: AnySave) => ({
+    place: save.place?.key,
+    lying: save.inventory.list('place').map(i => i.key).sort(),
+    gold: save.inventory.count('gold'),
+    navs: save.navs().length,
+    running: save.processes.length,
+  });
+
+  /** A trip that costs one gold, under way, and every way an answer can end it. */
+  async function onTheWay(isTurnBased: boolean) {
+    const trip = proc({ processGuid: 'trip', status: EntityStatus.Active, workflowGuid: contract.actions['toOverlook.travel'].workflowGuid, createdOnMs: T0 });
+    const w = world({
+      config: c => {
+        c.isTurnBased = isTurnBased;
+        Object.assign(findWorkflow(c, L579.toOverlook, WorkflowType.Travel), { durationSecs: 10 });
+      },
+      state: { processes: [trip] },
+    });
+    const save = await w.saves.new();
+    w.backend.clockMs = T0 + 10_000;
+    const arrived = proc({
+      processGuid: 'trip',
+      changes: [
+        change(w.row(L579.gold), { quantity: 29, qtyChg: -1 }),
+        change(overlook, { qtyChg: 1 }),
+        change(w.row(L579.frono), { parentInvGuid: OVERLOOK }),
+      ],
+    });
+    w.backend.handlers.startProcess = async () => arrived;
+    w.backend.handlers.advanceProcess = async () => arrived;
+    w.backend.handlers.catchUp = async () => [arrived];
+    w.backend.handlers.endTurn = async () => ({ currentTurn: 1, processes: [arrived] });
+    w.backend.handlers.inventoryForLocation = async guid => (guid === OVERLOOK ? [stone] : []);
+    return { ...w, save };
+  }
+  const there = { place: 'overlook', lying: ['sharpeningStone'], gold: 29, navs: 0, running: 0 };
+
+  it.each<[string, (save: AnySave) => Promise<unknown>]>([
+    ['a trip', save => save.travel('toOverlook.travel')],
+    ['a collected trip', save => save.collect('trip')],
+    ['a trip that catchUp settles', save => save.catchUp()],
+    ['the end of a turn', save => save.endTurn()],
+  ])('%s goes from the old place to the new one in one step', async (name, call) => {
+    const { save } = await onTheWay(name === 'the end of a turn');
+    const before = look(save);
+    expect(before.lying.length).toBeGreaterThan(0);
+    expect(await shownDuring(call(save), () => look(save))).toEqual([before, there]);
+  });
+
+  it('when the new place cannot be read, the player is there and the next call reads it', async () => {
+    const { backend, save } = await onTheWay(false);
+    const read = backend.handlers.inventoryForLocation;
+    backend.handlers.inventoryForLocation = async () => {
+      throw new BackendError('unreachable', 'Offline.');
+    };
+    const before = look(save);
+    expect(await shownDuring(save.collect('trip'), () => look(save))).toEqual([before, { ...there, lying: [] }]);
+    backend.handlers.inventoryForLocation = read;
+    backend.handlers.loadGame = async () => sampleState({ gameConfigId: 579, inventory: [overlook, inv({ inventoryGuid: PLAYER, resourceLevelId: L579.frono, parentInvGuid: OVERLOOK })] });
+    backend.handlers.catchUp = async () => [];
+    await save.catchUp();
+    expect(look(save)).toMatchObject({ place: 'overlook', lying: ['sharpeningStone'] });
+  });
+
+  /** Another tab spent gold, so a start is refused and the save has to be read again. */
+  async function behind() {
+    const w = world();
+    const save = await w.saves.new();
+    w.backend.handlers.startProcess = async () => {
+      throw new BackendError('rejected', 'No.', { status: 400 });
+    };
+    await save.run('wood.buy');
+    const inventory = w.state.inventory.map(i => (i.resourceLevelId === L579.gold ? { ...i, quantity: 7 } : i));
+    w.backend.handlers.loadGame = async () => ({ ...w.state, inventory });
+    return { ...w, save };
+  }
+
+  it('the place is never empty while the save is read again', async () => {
+    const { save } = await behind();
+    const before = look(save);
+    expect(await shownDuring(save.catchUp(), () => look(save))).toEqual([before, { ...before, gold: 7 }]);
+  });
+
+  it('a re-read that gets the save but not the place changes nothing', async () => {
+    const { backend, save } = await behind();
+    const read = backend.handlers.inventoryForLocation;
+    backend.handlers.inventoryForLocation = async () => {
+      throw new BackendError('unreachable', 'Offline.');
+    };
+    const before = look(save);
+    expect(await shownDuring(save.catchUp(), () => look(save))).toEqual([before]);
+    backend.handlers.inventoryForLocation = read;
+    await save.catchUp();
+    expect(look(save)).toEqual({ ...before, gold: 7 });
   });
 });
 
