@@ -16,6 +16,7 @@ import type {
   StoryDoc,
 } from './domain';
 import { BackendError } from './errors';
+import type { SavedParts } from './keeper';
 import type { AuthPort, BackendClock, GameBackend } from './port';
 import { createRemoteClock } from './clock';
 import { PLAY_TIMEOUT_MS, createRemoteHttp, type RemoteHttp, type TokenStore } from './http';
@@ -136,6 +137,17 @@ export class RemoteBackend implements GameBackend {
     const request = ++this.stateRequests;
     const raw = await this.http.sendRequired<unknown>({ method: 'GET', path: `/GameState/reset/${gameStateId}` });
     return this.acceptState(raw, request);
+  }
+
+  async saveState(gameStateId: number, body: string, isLast: boolean): Promise<SavedParts> {
+    this.requireIdentity();
+    return this.http.sendRequired<SavedParts>({
+      method: 'PUT',
+      path: `/GameState/${gameStateId}/position`,
+      body,
+      keepalive: isLast,
+      timeoutMs: PLAY_TIMEOUT_MS,
+    });
   }
 
   async catchUp(): Promise<Process[]> {
@@ -285,6 +297,9 @@ export class RemoteBackend implements GameBackend {
    */
   private acceptState(raw: unknown, request: number): GameState {
     const { state, jwtToken } = mapGameState(raw);
+    // Mapped here and not in `mapGameState`, which pages that only use the rules load too.
+    const { position, clientData } = raw as Pick<GameState, 'position' | 'clientData'>;
+    Object.assign(state, { position, clientData });
     if (request !== this.stateRequests) return state;
     this.remember((raw as { processes?: unknown }).processes ?? []);
     if (jwtToken) {

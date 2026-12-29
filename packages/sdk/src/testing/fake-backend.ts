@@ -16,6 +16,7 @@ import type {
   StartProcessRequest,
   StoryDoc,
 } from '../domain';
+import type { SavedParts } from '../keeper';
 import type { AuthPort, BackendClock, GameBackend } from '../port';
 
 export function sampleConfig(overrides: Partial<GameConfig> = {}): GameConfig {
@@ -63,6 +64,7 @@ export interface FakeBackendHandlers {
   catchUp(): Promise<Process[]>;
   resetGame(gameStateId: number): Promise<GameState>;
   latestGame(gameConfigId: number): Promise<number | undefined>;
+  saveState(gameStateId: number, body: string, isLast: boolean): Promise<SavedParts>;
   startProcess(req: StartProcessRequest): Promise<Process>;
   advanceProcess(processGuid: Guid, req: AdvanceProcessRequest): Promise<Process>;
   endTurn(): Promise<EndTurnResult>;
@@ -113,6 +115,7 @@ export class FakeBackend implements GameBackend {
       catchUp: async () => [],
       resetGame: async id => sampleState({ gameStateId: id + 1 }),
       latestGame: async () => undefined,
+      saveState: async () => ({ positionSaved: true, clientDataSaved: true }),
       startProcess: async () => {
         throw new Error('FakeBackend: no startProcess handler scripted');
       },
@@ -167,6 +170,10 @@ export class FakeBackend implements GameBackend {
   latestGame(gameConfigId: number): Promise<number | undefined> {
     this.record('latestGame', [gameConfigId]);
     return this.handlers.latestGame(gameConfigId);
+  }
+  saveState(gameStateId: number, body: string, isLast: boolean): Promise<SavedParts> {
+    this.record('saveState', [gameStateId, body, isLast]);
+    return this.handlers.saveState(gameStateId, body, isLast);
   }
   startProcess(req: StartProcessRequest): Promise<Process> {
     this.record('startProcess', [req]);

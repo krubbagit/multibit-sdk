@@ -226,6 +226,19 @@ export interface GameState {
   simName?: string;
   inventory: Inventory[];
   processes: Process[];
+  /** Where the player stood when it was saved last, by the node of the place. */
+  position?: SavedPosition;
+  /** What the page kept with the save. The server never reads it. */
+  clientData?: unknown;
+}
+
+export interface SavedPosition {
+  nodeId: number;
+  x: number;
+  y: number;
+  /** 0 when missing, as `yaw`. */
+  z?: number;
+  yaw?: number;
 }
 
 export interface Inventory {

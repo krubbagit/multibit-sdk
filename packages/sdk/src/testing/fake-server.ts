@@ -42,7 +42,7 @@ export function server(overrides: Routes = {}) {
   const impl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const headers: Record<string, string> = {};
     new Headers(init?.headers).forEach((v, k) => (headers[k] = v));
-    const call = { url: String(input), method: init?.method ?? 'GET', headers, body: init?.body as string | undefined };
+    const call = { url: String(input), method: init?.method ?? 'GET', headers, body: init?.body as string | undefined, ...(init?.keepalive && { keepalive: true as const }) };
     const route = `${call.method} ${call.url.replace(BASE, '')}`;
     calls.push({ ...call, route });
     const handler = routes[route] ?? routes[route.replace(/[^/]+$/, '*')];

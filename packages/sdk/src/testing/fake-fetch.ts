@@ -8,6 +8,8 @@ export interface RecordedCall {
   method: string;
   headers: Record<string, string>;
   body: string | undefined;
+  /** Only there when it was asked for. */
+  keepalive?: true;
 }
 
 export type FakeResponse = Response | Error | ((call: RecordedCall) => Response | Error);
@@ -41,6 +43,7 @@ export function fakeFetch(...responses: FakeResponse[]) {
       method: init?.method ?? 'GET',
       headers,
       body: typeof init?.body === 'string' ? init.body : undefined,
+      ...(init?.keepalive && { keepalive: true }),
     };
     calls.push(call);
     const next = queue.shift();

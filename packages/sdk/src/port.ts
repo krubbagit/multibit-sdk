@@ -16,6 +16,7 @@ import type {
   StartProcessRequest,
   StoryDoc,
 } from './domain';
+import type { SavedParts } from './keeper';
 
 /** The one source of "now" for timers. UI timers use this, never `Date.now()`. */
 export interface BackendClock {
@@ -40,6 +41,11 @@ export interface SessionApi {
   resetGame(gameStateId: number): Promise<GameState>;
   /** Id of the caller's most recent runnable save of a game, or undefined when there is none. */
   latestGame(gameConfigId: number): Promise<number | undefined>;
+  /**
+   * Keeps the position and the client data that are in `body` (JSON) with a save, and leaves the other as it is. The request
+   * is made in the same step. With `isLast` it outlives the page.
+   */
+  saveState(gameStateId: number, body: string, isLast: boolean): Promise<SavedParts>;
 }
 
 export interface ProcessApi {

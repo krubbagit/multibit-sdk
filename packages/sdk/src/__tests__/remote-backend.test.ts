@@ -127,6 +127,30 @@ describe('loadGame', () => {
   });
 });
 
+describe('the position and the client data of a save', () => {
+  const load = async (more: object) => {
+    const { backend } = make(jsonResponse(200, { data: { ...wireState, ...more } }));
+    return backend.loadGame(42);
+  };
+
+  it('are read with the save', async () => {
+    const more = { position: { nodeId: 9, x: 1.5, y: -3, z: 2, yaw: 90 }, clientData: { flags: [1] } };
+    expect(await load(more)).toMatchObject(more);
+    const { position, clientData } = await load({});
+    expect([position, clientData]).toEqual([undefined, undefined]);
+  });
+
+  it('are sent as they are, in the same step', async () => {
+    const { backend, calls, mock } = make(...[1, 2].map(() => jsonResponse(200, { data: { clientDataSaved: true } })));
+    const body = '{"clientData":{"b":1,"a":"\u00e9"}}';
+    const answer = backend.saveState(42, body, true);
+    expect(calls).toEqual([{ url: `${BASE}/GameState/42/position`, method: 'PUT', headers: expect.objectContaining({ authorization: `Bearer ${OLD_TOKEN}`, 'content-type': 'application/json' }), body, keepalive: true }]);
+    expect(await answer).toEqual({ clientDataSaved: true });
+    await backend.saveState(42, body, false);
+    expect(mock.mock.calls[1][1]).not.toHaveProperty('keepalive');
+  });
+});
+
 describe('two states asked for at once', () => {
   /** Answers each request when the test says so, in any order. */
   function byHand() {
@@ -991,6 +1015,7 @@ describe('a request that hangs', () => {
     ['storiesForLocation', b => b.storiesForLocation('loc')],
     ['locationStories', b => b.locationStories('loc')],
     ['setSlot', b => b.setSlot({} as never, 9)],
+    ['saveState', b => b.saveState(42, '{}', true)],
   ])('%s gives up after 30 seconds', async (_, call) => {
     const outcome = call(await stuck()).then(() => 'answered', (e: BackendError) => e.kind);
     await vi.advanceTimersByTimeAsync(29_999);

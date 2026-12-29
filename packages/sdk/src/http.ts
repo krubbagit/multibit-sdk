@@ -13,11 +13,14 @@ export interface RequestSpec {
   method: 'GET' | 'POST' | 'PUT';
   /** Path under the API base, with a leading slash, e.g. `/GameState/42`. */
   path: string;
+  /** Text is sent as it is: it is JSON already. */
   body?: unknown;
   /** `required` (default): no token means an `auth` error and no request. `optional`: anonymous allowed. */
   auth?: 'required' | 'optional';
   /** Gives up after this long, body included: the call is `unreachable` then. No limit by default. */
   timeoutMs?: number;
+  /** The browser finishes the request although the page is gone. */
+  keepalive?: boolean;
 }
 
 /**
@@ -83,8 +86,9 @@ export function createRemoteHttp(options: RemoteHttpOptions): RemoteHttp {
     const init: RequestInit = { method: spec.method, headers };
     if (spec.body !== undefined) {
       headers['Content-Type'] = 'application/json';
-      init.body = JSON.stringify(spec.body);
+      init.body = typeof spec.body === 'string' ? spec.body : JSON.stringify(spec.body);
     }
+    if (spec.keepalive) init.keepalive = true;
 
     const { status, text } = await exchange(`${baseUrl}${spec.path}`, init, spec.timeoutMs);
     const body = parseBody(text);
