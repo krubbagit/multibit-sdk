@@ -61,6 +61,57 @@ describe.each([false, true])('enterPlace (optimistic: %s)', optimistic => {
     expect([w.s.calls, w.undone]).toEqual([[], []]);
   });
 
+  describe('a player who was beaten and is not awake', () => {
+    const beaten = async () => {
+      const w = await walkable([ghoul(PLAYER)], { optimistic });
+      w.world.isDeadly = true;
+      await w.save.foeTurn();
+      expect([w.place(), w.world.isBeaten]).toEqual([idOf(CELLAR), true]);
+      return w;
+    };
+
+    it('wakes in the place they are in: the trip is sent from there, with a visit', async () => {
+      const w = await beaten();
+      const { visits } = w.world;
+      const before = visits[CELLAR];
+      const results = await Promise.all([w.enter(CELLAR), w.enter(CELLAR)]);
+      expect(w.sent().slice(1).map(b => [b.locationInvGuid, b.targetNodeId])).toEqual([[CELLAR, NODES[CELLAR]]]); // the second finds them awake
+      expect([w.world.isBeaten, visits[CELLAR] - before, w.undone]).toEqual([false, 1, []]);
+      const { place } = w.save;
+      expect(results).toEqual([
+        { status: 'awarded', quantity: 1, processId: expect.any(String), changes: [], stats: [], finished: [], stories: [], place },
+        { status: 'awarded', quantity: 1, changes: [], stats: [], finished: [], stories: [] },
+      ]);
+    });
+
+    it('also by walking on', async () => {
+      const w = await beaten();
+      expect((await w.enter(LAB)).status).toBe('awarded');
+      w.s.calls.length = 0;
+      await w.enter(LAB);
+      expect([w.world.isBeaten, w.s.calls]).toEqual([false, []]);
+    });
+
+    it('also when the defeat took them to the very place they were walking to', async () => {
+      const w = await walkable([ghoul(PLAYER)], { optimistic });
+      await w.enter(LAB);
+      w.world.isDeadly = true;
+      const turn = w.save.foeTurn();
+      const entry = w.enter(CELLAR);
+      expect((await turn)[0].result.place?.id).toBe(idOf(CELLAR));
+      expect(await entry).toMatchObject({ status: 'awarded', place: { id: idOf(CELLAR) } });
+      expect([w.world.isBeaten, w.undone]).toEqual([false, []]);
+    });
+
+    it('is refused like any other: they are not awake, and it can be tried again', async () => {
+      const w = await beaten();
+      w.fates.push(refuse('no'));
+      expect(await code(w.enter(CELLAR))).toBe('no');
+      expect((await w.enter(CELLAR)).status).toBe('awarded');
+      expect([w.world.isBeaten, w.codes()]).toEqual([false, optimistic ? [['enterPlace', idOf(CELLAR), 'no']] : []]);
+    });
+  });
+
   it('is sent in order, each from where the one before ended', async () => {
     const w = await walkable([], { optimistic });
     const results = await Promise.all([w.enter(LAB), w.enter(CELLAR), w.enter(LAB), w.enter(LOC)]);
@@ -190,6 +241,14 @@ describe('shown at once', () => {
     expect(w.place()).toBe(idOf(LOC));
     expect((await Promise.all(calls)).map(r => r.place?.id)).toEqual([FAR, FAR_END, FAR].map(idOf));
     expect(w.undone).toEqual([]);
+  });
+
+  it('nor is the second one shown alone, as if the player went there straight from here', async () => {
+    const w = await walkable([]);
+    const calls = [w.enter(FAR), w.enter(LAB)];
+    expect(w.place()).toBe(idOf(LOC));
+    expect((await Promise.all(calls)).map(r => r.reason?.code)).toEqual([undefined, 'place_not_connected']);
+    expect(w.place()).toBe(idOf(FAR));
   });
 
   it('and when that first one is refused, the second is told as not done too', async () => {
@@ -403,6 +462,19 @@ describe('the answer is lost', () => {
     expect([w.world.visits[LAB], w.here(), w.undone]).toEqual([1, { axe: at(1, 1) }, []]);
   });
 
+  it('a beaten player who wakes where they are: only being awake tells that it happened', async () => {
+    for (const isDone of [true, false]) {
+      const w = await walkable([ghoul(PLAYER)]);
+      w.world.isDeadly = true;
+      await w.save.foeTurn();
+      w.fates.push(isDone ? lost : offline, refuse('no'));
+      const call = w.enter(CELLAR);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await call).toMatchObject(isDone ? { status: 'awarded', changesUnknown: true, place: { id: idOf(CELLAR) } } : { status: 'failed', reason: { code: 'no' } });
+      expect(w.world.isBeaten).toBe(!isDone);
+    }
+  });
+
   it('and another tab went there first: the server says that the player is there', async () => {
     const w = await walkable();
     w.world.place = LAB;
@@ -484,7 +556,8 @@ describe.each([false, true])('whatever happens on the way, the save is what the 
           else seen.refused++;
           if (r.reason && r.reason.code in seen) seen[r.reason.code]++;
           const body = r.status === 'awarded' && w.sent().find(b => b.processGuid === r.processId);
-          if (body && isBound && !from.includes(idOf(body.locationInvGuid))) problems.push(`${what} was made in ${body.locationInvGuid}`);
+          const isWaking = body && idOf(body.locationInvGuid) === String(body.targetNodeId); // it goes nowhere else
+          if (body && isBound && !isWaking && !from.includes(idOf(body.locationInvGuid))) problems.push(`${what} was made in ${body.locationInvGuid}`);
           // After a lost answer the result has where the player is by then, which can be another tab's doing.
           if (body && !isTab && what === 'enter' && r.place?.id !== String(body.targetNodeId)) problems.push(`entered ${r.place?.id}`);
         }, e => void errors.push(e)));

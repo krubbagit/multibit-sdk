@@ -86,6 +86,8 @@ export class World {
   readonly running = new Map<string, Row>();
   /** The next bite beats the player, who wakes in the Cellar. The Ghoul stays where the fight was. */
   isDeadly = false;
+  /** Beaten and not awake again. Any trip wakes them. */
+  isBeaten = false;
   /** What the page keeps with the save. */
   kept: { position?: Row; clientData?: unknown } = {};
   /** Numbers the server had to round. */
@@ -96,7 +98,7 @@ export class World {
     this.rows = new Map(rows.map(r => [r.inventoryGuid, r]));
   }
 
-  player = (): Row => ({ inventoryGuid: PLAYER, resourceLevelId: L579.frono, rscType: 7, quantity: 1, parentInvGuid: this.place, x: null, y: null });
+  player = (): Row => ({ inventoryGuid: PLAYER, resourceLevelId: L579.frono, rscType: 7, quantity: 1, status: this.isBeaten ? 4 : 2, parentInvGuid: this.place, x: null, y: null });
   at = (guid: string): Row[] => [...this.rows.values()].filter(r => r.parentInvGuid === guid || this.rows.get(r.parentInvGuid)?.parentInvGuid === guid);
 
   placeRow = (guid: string): Row => ({
@@ -112,6 +114,7 @@ export class World {
   /** The player comes to a place; as a test calls it, by another tab. */
   goTo(guid: string): Row[] {
     this.place = guid;
+    this.isBeaten = false;
     this.visits[guid] = (this.visits[guid] ?? 0) + 1;
     return [{ ...this.placeRow(guid), qtyChg: 1 }, this.player()];
   }
@@ -142,9 +145,9 @@ export class World {
     const to = Object.keys(NODES).find(guid => NODES[guid] === targetNodeId);
     if (playerInvGuid !== PLAYER) return 'not_the_player';
     if (!to) return 'place_not_found';
-    if (to === this.place) return [{ ...this.placeRow(to), qtyChg: 0 }, { ...this.player(), qtyChg: 0 }];
+    if (to === this.place && !this.isBeaten) return [{ ...this.placeRow(to), qtyChg: 0 }, { ...this.player(), qtyChg: 0 }];
     if (locationInvGuid !== this.place) return 'not_at_place';
-    if (!CONNECTED.some(pair => pair.includes(to) && pair.includes(this.place))) return 'place_not_connected';
+    if (to !== this.place && !CONNECTED.some(pair => pair.includes(to) && pair.includes(this.place))) return 'place_not_connected';
     this.entered.push([this.place, to]);
     return this.goTo(to);
   }
@@ -165,7 +168,9 @@ export class World {
         this.isDeadly = false;
         const [before, after] = [{ ...this.player(), quantity: 0, qtyChg: -1 }, { ...foe, parentInvGuid: this.place }];
         this.rows.set(foe.inventoryGuid, after);
-        return [before, { ...this.goTo(CELLAR)[1], qtyChg: 1 }, after]; // without the row of the place
+        this.goTo(CELLAR);
+        this.isBeaten = true;
+        return [before, { ...this.player(), qtyChg: 1 }, after]; // without the row of the place
       }
       default:
         return undefined;

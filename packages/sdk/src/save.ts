@@ -204,7 +204,7 @@ export interface ActionResult<C extends GameContract> {
   readonly finished: readonly Pick<Item<C>, 'key' | 'name' | 'level'>[];
   /** How many times it ran. Can be lower than asked: never more than the target stack holds. */
   readonly quantity: number;
-  /** Set when this took the player somewhere else. */
+  /** Set when this took the player somewhere else, or woke them where they are: see `enterPlace`. */
   readonly place?: Place<C>;
   /** Stories the player got, such as one that starts on arrival. They are in `changes` too. */
   readonly stories: readonly Story<C>[];
@@ -640,6 +640,7 @@ export class Save<C extends GameContract> {
    * Tells the game that the player has walked into another place, in a 3D game: an entry of `layout()`, or its key when no
    * other place has that. `layout()` must have been read. With `optimistic` the place is shown at once when it is known. Being
    * there already is a success. The game refuses a place that is not connected. Safe to call again after an error.
+   * A beaten player wakes with the next place they enter, which can be the one they are in: that is an arrival too.
    */
   enterPlace(place: PlaceKey<C> | Place<C>): Promise<ActionResult<C>> {
     return attempt(() => {
@@ -661,9 +662,10 @@ export class Save<C extends GameContract> {
 
   private planEnter(id: string, from: string | undefined, before: unknown, at: Snapshot, guid: Guid): Sending<C> | Reason {
     const here = this.placeOf(at.locationInvGuid, at)?.id;
-    if (here === id) return { send: async () => undefined, apply: () => ({ status: 'awarded', quantity: 1, ...nothing }) };
+    // A trip wakes a player who was beaten, so theirs is sent also when it leads nowhere else.
+    if (here === id && !isBeaten(at)) return { send: async () => undefined, apply: () => ({ status: 'awarded', quantity: 1, ...nothing }) };
     // Something else took the player away, such as a trip or a defeat: they did not walk from there.
-    const isNext = here === from;
+    const isNext = here === from || here === id;
     if (!isNext && !this.queue.walks.some(walk => walk === before)) return PLACE_CHANGED;
     const nodeId = Number(id);
     const row = at.items.find(i => i.nodeId === nodeId) ?? this.places.rowOf(nodeId);
@@ -681,11 +683,11 @@ export class Save<C extends GameContract> {
     return this.sending(
       () => this.backend.startProcess(request),
       true,
-      (answer, again) => this.accept(answer, 1, undefined, again),
+      (answer, again) => this.accept(answer, 1, undefined, again, here === id ? at.locationInvGuid : undefined),
       () => {
         const { confirmed } = this.store;
         const place = this.placeOf(confirmed.locationInvGuid, confirmed);
-        return place?.id === id ? { status: 'awarded', quantity: 1, processId: guid, ...nothing, place, changesUnknown: true } : undefined;
+        return place?.id === id && !isBeaten(confirmed) ? { status: 'awarded', quantity: 1, processId: guid, ...nothing, place, changesUnknown: true } : undefined;
       },
       true,
       shown => (isNext && row ? predictEnter(shown, row, this.places.known.get(row.inventoryGuid)?.items) : shown),
@@ -1230,8 +1232,8 @@ export class Save<C extends GameContract> {
     this.retries.set(processId, { attempts, atMs: this.backend.clock.now() + wait });
   }
 
-  /** Applies an answer to a start, a collect or a transfer. */
-  private async accept(p: Process, quantity: number, moved?: ReadyTransfer, again?: boolean): Promise<ActionResult<C>> {
+  /** Applies an answer to a start, a collect or a transfer. `wokeIn` is the place of a trip that wakes the player where they are. */
+  private async accept(p: Process, quantity: number, moved?: ReadyTransfer, again?: boolean, wokeIn?: Guid): Promise<ActionResult<C>> {
     const { locationInvGuid: place, held } = this.store.confirmed;
     const rows = collectChanges(p, held);
     this.store.apply(p, this.backend.clock.now());
@@ -1245,7 +1247,7 @@ export class Save<C extends GameContract> {
       this.stale = true;
       return failed({ code: 'nothing_done', message: p.infoMsg ?? p.warnMsg ?? 'Nothing happened.' });
     }
-    const result = this.result(p, quantity, again ? this.movedFrom(place) : this.arrival(p, place), rows, moved);
+    const result = this.result(p, quantity, wokeIn ?? (again ? this.movedFrom(place) : this.arrival(p, place)), rows, moved);
     return p.replayed ? { ...result, changesUnknown: true } : result;
   }
 
@@ -1809,6 +1811,9 @@ function attempt<T>(call: () => Promise<T>): Promise<T> {
 function assertQuantity(quantity: number): void {
   if (!Number.isInteger(quantity) || quantity < 1) throw new BackendError('precondition', 'quantity must be a whole number of at least 1.');
 }
+
+/** Beaten, and not awake again. */
+const isBeaten = (at: Snapshot): boolean => at.row(at.playerCharInvGuid)?.status === EntityStatus.Completed;
 
 const isRefusal = (e: unknown): e is BackendError => e instanceof BackendError && e.kind === 'rejected';
 
