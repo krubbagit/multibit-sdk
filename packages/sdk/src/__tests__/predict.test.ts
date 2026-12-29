@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { EntityStatus, ProcessType, ResourceType, SpecType, WhichInventory, WorkflowType } from '../domain';
-import type { Inventory, WorkflowDef, WorkflowSpecDef } from '../domain';
+import type { Inventory, StartProcessRequest, WorkflowDef, WorkflowSpecDef } from '../domain';
 import { predictRun, predictTransfer } from '../predict';
+import { buildConfigIndex } from '../rules/config-index';
 import { LOC, PLAYER, inv, start579, L579 } from '../rules/__tests__/helpers';
 import { buildStartRequest } from '../start-request';
 import { SaveStore, type Snapshot } from '../state/store';
@@ -71,6 +72,63 @@ describe('predictTransfer of something worn', () => {
     const stack = worn('stack', L579.lumber, 3);
     expect(slots(at(stack), stack)).toEqual([['guid', LOC, 3, undefined]]);
     expect(slots(at(stack), stack, 1)).toEqual([['stack', PLAYER, 2, TANK], ['guid', LOC, 1, undefined]]);
+  });
+});
+
+describe('predictTransfer: where it stands then', () => {
+  const [in2d, in3d] = [false, true].map(is3d => buildConfigIndex({ ...config, ...(is3d && { is3d }) }));
+  const old = { x: 5, y: 6, z: 0.9, rot: 45, sc: 2, fx: true };
+  const nowhere = { x: null, y: null, z: undefined, rot: undefined };
+  const point = { locX: 0, locY: -1.5, locZ: 0 };
+  const lumber = (inventoryGuid: string, parentInvGuid: string, more: Partial<Inventory> = {}): Inventory =>
+    inv({ inventoryGuid, resourceLevelId: L579.lumber, parentInvGuid, quantity: 3, ...more });
+  const axe = (parentInvGuid: string, more: Partial<Inventory> = {}): Inventory => inv({ inventoryGuid: 'axe', resourceLevelId: L579.axe1, parentInvGuid, ...more });
+  /** Every row but the one that moves, and that one by its id, with position and look. */
+  const move = (index: typeof in2d, row: Inventory, to: string, more: Partial<StartProcessRequest> = {}, ...others: Inventory[]) => {
+    const request = { processGuid: 'guid', procType: ProcessType.IsTransfer, targetInvGuid: row.inventoryGuid, destParentInvGuid: to, playerInvGuid: PLAYER, locationInvGuid: LOC, quantity: row.quantity, ...more };
+    const { items } = predictTransfer(at(row, ...others), { row, request }, index);
+    return Object.fromEntries(items.map(({ inventoryGuid, quantity, x, y, z, rot, sc, fx }) => [inventoryGuid, { quantity, x, y, z, rot, sc, fx }]));
+  };
+
+  it('inside its place: the new position, and the turn it had unless one is given', () => {
+    expect(move(in3d, axe(LOC, old), LOC, point)).toEqual({ axe: { quantity: 1, ...old, x: 0, y: -1.5, z: 0 } });
+    expect(move(in3d, axe(LOC, old), LOC, { ...point, locRot: 0 })).toEqual({ axe: { quantity: 1, ...old, x: 0, y: -1.5, z: 0, rot: 0 } });
+    // A stack too: the same row, whole, although others of its kind are there.
+    const others = [lumber('placed', LOC, { x: 0, y: -1.5 }), lumber('loose', LOC)];
+    const moved = move(in3d, lumber('stack', LOC, old), LOC, point, ...others);
+    expect(moved).toMatchObject({ stack: { quantity: 3, ...old, x: 0, y: -1.5, z: 0 }, placed: { quantity: 3 }, loose: { quantity: 3 } });
+  });
+
+  it('inside its place without a position: it stays there, and has none', () => {
+    expect(move(in3d, axe(LOC, old), LOC, { unplace: true })).toEqual({ axe: { ...old, quantity: 1, x: null, y: null, z: undefined } });
+    expect(move(in3d, lumber('stack', LOC, old), LOC, { unplace: true }, lumber('loose', LOC))).toMatchObject({ stack: { quantity: 3, x: null }, loose: { quantity: 3 } });
+  });
+
+  it('a unique thing that is moved elsewhere in 3D keeps its size and mirror, not its position or turn', () => {
+    const look = { sc: 2, fx: true };
+    expect(move(in3d, axe(PLAYER, old), LOC)).toEqual({ axe: { quantity: 1, ...nowhere, ...look } });
+    expect(move(in3d, axe(LOC, old), PLAYER)).toEqual({ axe: { quantity: 1, ...nowhere, ...look } });
+    expect(move(in3d, axe(PLAYER, old), LOC, point)).toEqual({ axe: { quantity: 1, x: 0, y: -1.5, z: 0, rot: undefined, ...look } });
+    expect(move(in3d, axe(PLAYER, old), LOC, { ...point, locRot: 30 })).toEqual({ axe: { quantity: 1, x: 0, y: -1.5, z: 0, rot: 30, ...look } });
+  });
+
+  it('a stack with a point is always one of its own, and looks plain', () => {
+    const others = [lumber('placed', LOC, { ...old, x: 0, y: -1.5, z: 0 }), lumber('loose', LOC)];
+    const after = move(in3d, lumber('bag', PLAYER, old), LOC, { ...point, locRot: 30, quantity: 1 }, ...others);
+    expect(after).toMatchObject({ bag: { quantity: 2, ...old }, placed: { quantity: 3 }, loose: { quantity: 3 } });
+    expect(after.guid).toEqual({ quantity: 1, x: 0, y: -1.5, z: 0, rot: 30, sc: undefined, fx: undefined });
+  });
+
+  it('a stack without a point goes onto one without a position only', () => {
+    const placed = lumber('placed', LOC, { ...old, x: 0, y: 0 });
+    expect(move(in3d, lumber('bag', PLAYER), LOC, {}, placed, lumber('loose', LOC))).toMatchObject({ placed: { quantity: 3 }, loose: { quantity: 6 } });
+    expect(move(in3d, lumber('bag', PLAYER, old), LOC, {}, placed)).toMatchObject({ placed: { quantity: 3 }, guid: { quantity: 3, ...nowhere, sc: undefined, fx: undefined } });
+  });
+
+  it('in 2D a stack goes onto whatever is there; a new one has no position, a unique thing keeps its own', () => {
+    expect(move(in2d, lumber('bag', PLAYER), LOC, {}, lumber('placed', LOC, old))).toEqual({ placed: { quantity: 6, ...old } });
+    expect(move(in2d, lumber('bag', PLAYER, old), LOC)).toEqual({ guid: { quantity: 3, ...nowhere, sc: undefined, fx: undefined } });
+    expect(move(in2d, axe(PLAYER, old), LOC)).toEqual({ axe: { quantity: 1, ...old } });
   });
 });
 

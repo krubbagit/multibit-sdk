@@ -327,8 +327,13 @@ export interface StartProcessRequest {
   /** The remote backend joins these with ','. */
   batchGuids?: Guid[];
   quantity: number;
+  /** Where a transfer puts it, relative to the place. Decimals, `locZ` and `locRot` (degrees) only in a 3D game. */
   locX?: number;
   locY?: number;
+  locZ?: number;
+  locRot?: number;
+  /** A transfer to where it is already, which takes its position away. */
+  unplace?: boolean;
   targetNodeId?: number;
   isEnMv?: boolean;
   /**

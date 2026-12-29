@@ -3,6 +3,7 @@
 
 import { EntityStatus, ResourceType, SpecType, WhichInventory, WorkflowType } from './domain';
 import type { Guid, Inventory, Process, StartProcessRequest, WorkflowDef } from './domain';
+import { isPlaced } from './placement';
 import type { ConfigIndex } from './rules/config-index';
 import { specParentInvGuid } from './rules/requirements';
 import type { Snapshot } from './state/store';
@@ -17,22 +18,29 @@ function take(from: Map<Guid, Inventory>, row: Inventory, quantity: number): voi
  * A move, as the engine does it (its TransferInventoryAsync): a unique thing changes its holder, a stack goes onto the one
  * that is there. When there is none, the new stack has the guid of the process for an id until the server gives it one.
  * What moved is not worn any more; what is left of a stack still is.
+ * In a 3D game it stands at the point of the request, or nowhere in particular, and a stack that stands somewhere takes
+ * nothing in. A move to where it is already only changes that. In a 2D game a unique thing keeps its position.
  */
 export function predictTransfer(at: Snapshot, { row, request }: ReadyTransfer, index: ConfigIndex): Snapshot {
-  const { destParentInvGuid: parentInvGuid, processGuid: inventoryGuid, quantity } = request;
+  const { destParentInvGuid: parentInvGuid, processGuid: inventoryGuid, quantity, locX: x = null, locY: y = null, locZ: z, locRot: rot } = request;
+  const point = { x, y, z, rot };
+  const is3d = !!index.config.is3d;
   const byGuid = new Map(at.byGuid);
   const pending = true;
-  if (index.resource(index.level(row.resourceLevelId)?.resourceId ?? -1)?.isUnique) {
-    byGuid.set(row.inventoryGuid, { ...row, parentInvGuid, slotTagId: undefined, pending });
+  if (row.parentInvGuid === parentInvGuid) {
+    byGuid.set(row.inventoryGuid, { ...row, ...point, rot: rot ?? row.rot, pending });
+  } else if (index.resource(index.level(row.resourceLevelId)?.resourceId ?? -1)?.isUnique) {
+    byGuid.set(row.inventoryGuid, { ...row, parentInvGuid, slotTagId: undefined, ...(is3d && point), pending });
   } else {
     const onto = at.items.find(
       i =>
+        (!is3d || (x === null && !isPlaced(i, is3d))) &&
         i.parentInvGuid === parentInvGuid &&
         i.resourceLevelId === row.resourceLevelId &&
         i.status === EntityStatus.Active &&
         i.quantity > 0 &&
         !i.inShop,
-    ) ?? { ...row, inventoryGuid, parentInvGuid, slotTagId: undefined, quantity: 0 };
+    ) ?? { ...row, inventoryGuid, parentInvGuid, slotTagId: undefined, ...point, sc: undefined, fx: undefined, quantity: 0 };
     byGuid.set(onto.inventoryGuid, { ...onto, quantity: onto.quantity + quantity, pending });
     take(byGuid, row, quantity);
   }

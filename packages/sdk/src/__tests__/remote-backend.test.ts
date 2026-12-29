@@ -434,6 +434,17 @@ describe('startProcess', () => {
     expect(body.affectedInventory).toEqual([{ ...axeRow, qtyChg: 0 }]);
   });
 
+  it('sends a point with its height and turn, 0 included, and the wish to have none', async () => {
+    const { backend, calls } = await makeLoaded(jsonResponse(200, { data: wireProc }), jsonResponse(200, { data: wireProc }));
+    await backend.startProcess({ ...req, locX: 0, locY: -1.5, locZ: 0, locRot: 0 });
+    await backend.startProcess({ ...req, unplace: true });
+    const [placed, unplaced] = calls.map(c => JSON.parse(c.body ?? ''));
+    expect(placed).toMatchObject({ locX: 0, locY: -1.5, locZ: 0, locRot: 0 });
+    expect(placed).not.toHaveProperty('unplace');
+    expect(unplaced).toMatchObject({ unplace: true });
+    expect(Object.keys(unplaced).filter(key => key.startsWith('loc'))).toEqual(['locationInvGuid']);
+  });
+
   it('an input without a position is sent without x and y: a server can refuse null there', async () => {
     const { backend, calls } = await makeLoaded(jsonResponse(200, { data: wireProc }));
     const { x: _x, y: _y, ...unplaced } = axeRow;
