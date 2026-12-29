@@ -16,13 +16,14 @@ function take(from: Map<Guid, Inventory>, row: Inventory, quantity: number): voi
 /**
  * A move, as the engine does it (its TransferInventoryAsync): a unique thing changes its holder, a stack goes onto the one
  * that is there. When there is none, the new stack has the guid of the process for an id until the server gives it one.
+ * What moved is not worn any more; what is left of a stack still is.
  */
 export function predictTransfer(at: Snapshot, { row, request }: ReadyTransfer, index: ConfigIndex): Snapshot {
   const { destParentInvGuid: parentInvGuid, processGuid: inventoryGuid, quantity } = request;
   const byGuid = new Map(at.byGuid);
   const pending = true;
   if (index.resource(index.level(row.resourceLevelId)?.resourceId ?? -1)?.isUnique) {
-    byGuid.set(row.inventoryGuid, { ...row, parentInvGuid, pending });
+    byGuid.set(row.inventoryGuid, { ...row, parentInvGuid, slotTagId: undefined, pending });
   } else {
     const onto = at.items.find(
       i =>
@@ -31,7 +32,7 @@ export function predictTransfer(at: Snapshot, { row, request }: ReadyTransfer, i
         i.status === EntityStatus.Active &&
         i.quantity > 0 &&
         !i.inShop,
-    ) ?? { ...row, inventoryGuid, parentInvGuid, quantity: 0 };
+    ) ?? { ...row, inventoryGuid, parentInvGuid, slotTagId: undefined, quantity: 0 };
     byGuid.set(onto.inventoryGuid, { ...onto, quantity: onto.quantity + quantity, pending });
     take(byGuid, row, quantity);
   }

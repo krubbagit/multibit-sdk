@@ -135,6 +135,17 @@ const code = async (p: Promise<{ reason?: { code: string } }>): Promise<string |
 const kindOf = (p: Promise<unknown>): Promise<unknown> => p.then(() => 'resolved', (e: BackendError) => e.kind);
 
 describe('optimistic: moves', () => {
+  it('something worn is taken off by a move at once, and is on again when the move is refused', async () => {
+    const { save, sent } = await open([{ ...axe(PLAYER), slotTagId: 9001 }]);
+    const slot = (): unknown => save['store'].shown.row('axe')?.slotTagId;
+    expect(slot()).toBe(9001);
+    const call = save.drop('axe');
+    expect([where(save, 'axe').floor, slot()]).toEqual([['axe:1?'], undefined]);
+    sent[0].fail(no('rejected', 'write_forbidden'));
+    await call;
+    expect([where(save, 'axe').bag, slot()]).toEqual([['axe:1'], 9001]);
+  });
+
   it('shows a move before any answer, and then without the mark', async () => {
     const { save, sent, undone } = await open([axe(LOC)]);
     const call = save.pickUp('axe');

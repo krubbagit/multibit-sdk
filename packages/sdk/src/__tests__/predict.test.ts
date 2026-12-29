@@ -54,6 +54,26 @@ describe('predictTransfer', () => {
   });
 });
 
+describe('predictTransfer of something worn', () => {
+  const TANK = 9001;
+  const slots = (view: Snapshot, row: Inventory, quantity = row.quantity) => {
+    const request = { processGuid: 'guid', procType: ProcessType.IsTransfer, targetInvGuid: row.inventoryGuid, destParentInvGuid: LOC, playerInvGuid: PLAYER, locationInvGuid: LOC, quantity };
+    return predictTransfer(view, { row, request }, store.index).items.map(i => [i.inventoryGuid, i.parentInvGuid, i.quantity, i.slotTagId]);
+  };
+  const worn = (inventoryGuid: string, resourceLevelId: number, quantity = 1) => inv({ inventoryGuid, resourceLevelId, parentInvGuid: PLAYER, quantity, slotTagId: TANK });
+
+  it('a unique thing is taken off', () => {
+    const axe = worn('axe', L579.axe1);
+    expect(slots(at(axe), axe)).toEqual([['axe', LOC, 1, undefined]]);
+  });
+
+  it('a whole stack is taken off; what is left of one stays on', () => {
+    const stack = worn('stack', L579.lumber, 3);
+    expect(slots(at(stack), stack)).toEqual([['guid', LOC, 3, undefined]]);
+    expect(slots(at(stack), stack, 1)).toEqual([['stack', PLAYER, 2, TANK], ['guid', LOC, 1, undefined]]);
+  });
+});
+
 describe('predictRun', () => {
   const input = (more: Partial<WorkflowSpecDef> = {}): WorkflowSpecDef => ({
     workflowSpecId: 1,
