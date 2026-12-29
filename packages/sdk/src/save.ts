@@ -209,6 +209,8 @@ export interface ActionResult<C extends GameContract> {
   readonly reason?: Reason;
   /** A note from the game for the player, on success. */
   readonly message?: string;
+  /** It happened, but an answer was lost and the server does not know any more what it brought. Draw from `save`. */
+  readonly changesUnknown?: true;
 }
 
 /** One foe's move in `save.foeTurn()`. */
@@ -319,9 +321,14 @@ const MAX_REPEATS = 5;
 const MAX_WAITING = 50;
 
 const PLACE_CHANGED: Reason = { code: 'place_changed', message: 'You are somewhere else now.' };
+/** What the SDK says itself for a code of the server, whose text for these is not one for players. */
+const REASONS = new Map<string, Reason>([
+  ['not_at_place', PLACE_CHANGED],
+  ['process_failed', { code: 'process_failed', message: 'This was started and went wrong. See what you have now.' }],
+]);
 const UNCONFIRMED: Reason = { code: 'unconfirmed', message: 'The connection was lost, so it is not known whether this happened.' };
 /** Reasons that tell how a call ended, also when it was a repeat that got the answer. */
-const SETTLED: readonly unknown[] = ['nothing_done', 'cancelled'];
+const SETTLED: readonly unknown[] = ['nothing_done', 'cancelled', 'process_failed'];
 
 const own = (o: object, key: string): boolean => Object.prototype.hasOwnProperty.call(o, key);
 
@@ -1065,14 +1072,18 @@ export class Save<C extends GameContract> {
     const { locationInvGuid: place, held } = this.store.confirmed;
     const rows = collectChanges(p, held);
     this.store.apply(p, this.backend.clock.now());
+    // The server knows that it happened and nothing else, so the save has to tell.
+    if (p.replayed) again = true;
     await this.followPlayer(place, again);
+    if (p.replayed && this.stale) throw this.unread();
     // The engine answers a start it could not pay for with Awarded, quantity 0 and no changes (a Produce whose inputs
     // another tab spent). The local check let it through, so what this page knows is out of date: read it again.
     if (p.status === EntityStatus.Awarded && p.quantity === 0 && rows.length === 0) {
       this.stale = true;
       return failed({ code: 'nothing_done', message: p.infoMsg ?? p.warnMsg ?? 'Nothing happened.' });
     }
-    return this.result(p, quantity, again ? this.movedFrom(place) : this.arrival(p, place), rows, moved);
+    const result = this.result(p, quantity, again ? this.movedFrom(place) : this.arrival(p, place), rows, moved);
+    return p.replayed ? { ...result, changesUnknown: true } : result;
   }
 
   private results(processes: readonly Process[], before: Guid | undefined): ActionResult<C>[] {
@@ -1126,8 +1137,7 @@ export class Save<C extends GameContract> {
   private async refusedOrThrow(e: unknown, happened?: Finding<C>): Promise<ActionResult<C>> {
     if (isRefusal(e)) {
       if (happened) {
-        await this.readAgain();
-        if (this.stale) throw this.unread();
+        await this.reread();
         return happened() ?? failed(reasonOf(e));
       }
       // The local check allowed this and the server did not, so what this page knows may be out of date: read it again next time.
@@ -1155,6 +1165,12 @@ export class Save<C extends GameContract> {
   private async readAgain(): Promise<void> {
     this.stale = true;
     await this.reload().catch(() => undefined); // the next call tries again
+  }
+
+  /** For what only the save can tell now. */
+  private async reread(): Promise<void> {
+    await this.readAgain();
+    if (this.stale) throw this.unread();
   }
 
   /** Checked before every request: the session is that of the save opened last. */
@@ -1447,6 +1463,7 @@ export class Save<C extends GameContract> {
       answer => {
         const refused = transferRefusal(answer);
         if (!refused) {
+          if (answer.replayed) return this.reread().then(() => this.found(ready, at, true)!);
           this.landed(ready, answer.changes);
           return this.accept(answer, request.quantity, ready);
         }
@@ -1462,17 +1479,20 @@ export class Save<C extends GameContract> {
 
   /**
    * The result of a move whose answer was lost, when the save tells that it happened: what was moved is gone, or less. When
-   * it was to stay at the place: it stands where it should. `before` is what the move was checked against.
+   * it was to stay at the place: it stands where it should. `before` is what the move was checked against. With `isKnown` the
+   * server has said that it happened.
    */
-  private found(ready: ReadyTransfer, before: Snapshot): ActionResult<C> | undefined {
+  private found(ready: ReadyTransfer, before: Snapshot, isKnown?: boolean): ActionResult<C> | undefined {
     const { confirmed } = this.store;
     const { row, request } = ready;
     const { quantity, destParentInvGuid: to } = request;
     const now = confirmed.row(row.inventoryGuid);
     const stays = to === row.parentInvGuid;
     const isMissing = !now || now.parentInvGuid !== row.parentInvGuid;
-    if (stays ? isMissing || !standsAt(now, request) : !isMissing && now.quantity > row.quantity - quantity) return undefined;
-    if (!confirmed.row(row.parentInvGuid ?? '')) return undefined; // somewhere else by now, where it cannot be seen
+    if (!isKnown) {
+      if (stays ? isMissing || !standsAt(now, request) : !isMissing && now.quantity > row.quantity - quantity) return undefined;
+      if (!confirmed.row(row.parentInvGuid ?? '')) return undefined; // somewhere else by now, where it cannot be seen
+    }
     // Others of its kind can be there, and only one of them is where the request says. At a point it is always a new one.
     this.landed(ready, confirmed.items.filter(i => !this.is3d || (standsAt(i, request) && !(request.locX !== undefined && before.held(i.inventoryGuid)))));
     const { playerCharInvGuid: parentInvGuid } = confirmed;
@@ -1631,5 +1651,5 @@ const unconfirmed = (kind: BackendErrorKind, status?: number): BackendError => n
 const nothing = { changes: [], stories: [], stats: [], finished: [] };
 
 function failed<C extends GameContract>(reason: Reason): ActionResult<C> {
-  return { status: 'failed', ...nothing, quantity: 0, reason };
+  return { status: 'failed', ...nothing, quantity: 0, reason: REASONS.get(reason.code) ?? reason };
 }

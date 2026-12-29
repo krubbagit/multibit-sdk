@@ -956,6 +956,50 @@ describe('optimistic: a call that does not get through', () => {
     });
   });
 
+  describe('a repeat of a start whose answer the server has forgotten', () => {
+    const repeat = async (stored: Partial<Process>, options: Parameters<typeof open>[1] = {}) => {
+      const w = await open([], options);
+      const call = w.save.run('wood.buy');
+      w.sent[0].fail(offline());
+      await wait(1000);
+      const { processGuid, workflowGuid } = w.sent[0].req;
+      const row = proc({ processGuid, workflowGuid, createdOnMs: T0, ...stored });
+      w.processes.push(row);
+      w.sent[1].answer({ ...row, replayed: true });
+      return { ...w, result: await call };
+    };
+
+    it('an instant one has happened, and it is not known what it brought', async () => {
+      const { result, backend, undone } = await repeat({});
+      expect(result).toMatchObject({ status: 'awarded', changes: [], stats: [], finished: [], changesUnknown: true });
+      expect([reads(backend), undone]).toEqual([1, []]);
+    });
+
+    it('one that takes time is still running, or over by now', async () => {
+      const timed = { config: (c: GameConfig): void => void Object.assign(findWorkflow(c, L579.wood, WorkflowType.Buy), { durationSecs: 10 }) };
+      const { result, save, undone } = await repeat({ status: EntityStatus.Active }, timed);
+      expect(result).toMatchObject({ status: 'active', changesUnknown: true });
+      expect([save.processes.length, undone]).toEqual([1, []]);
+      expect((await repeat({}, timed)).result).toMatchObject({ status: 'awarded', changesUnknown: true });
+    });
+
+    it('one that did nothing stays that', async () => {
+      const { result, codes } = await repeat({ quantity: 0 });
+      expect(result).toMatchObject({ status: 'failed', reason: { code: 'nothing_done' } });
+      expect(codes()).toEqual([['run', 'wood.buy', 'nothing_done']]);
+    });
+
+    it('one that failed is told as that, not as unconfirmed', async () => {
+      const { save, sent, codes } = await open();
+      const call = save.run('wood.buy');
+      sent[0].fail(offline());
+      await wait(1000);
+      sent[1].fail(no('rejected', 'process_failed'));
+      expect((await call).reason).toEqual({ code: 'process_failed', message: 'This was started and went wrong. See what you have now.' });
+      expect(codes()).toEqual([['run', 'wood.buy', 'process_failed']]);
+    });
+  });
+
   it('a repeat that the server took and did nothing for has not happened, although its process is there', async () => {
     const { save, sent, processes, codes } = await open();
     const call = save.run('wood.buy');

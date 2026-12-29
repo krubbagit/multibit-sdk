@@ -295,6 +295,8 @@ export interface Process {
   errMsg?: string;
   /** Why the server refused a transfer. Older servers send only `errMsg`. */
   errCode?: string;
+  /** The answer to a repeated request, when the server knows that it happened but not any more what it changed. */
+  replayed?: true;
   warnMsg?: string;
   infoMsg?: string;
   buffedQuantity: number;

@@ -18,6 +18,7 @@ export function applyProcess(list: readonly Process[], p: Process): Process[] {
   delete copy.autoProcesses;
   delete copy.errMsg;
   delete copy.errCode;
+  delete copy.replayed;
   delete copy.warnMsg;
   delete copy.infoMsg;
   const index = list.findIndex(x => x.processGuid === p.processGuid);

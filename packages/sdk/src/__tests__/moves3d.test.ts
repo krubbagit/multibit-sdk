@@ -1,192 +1,13 @@
-// Moving things about in a 3D game, through the whole client. The server here follows the text of the contract with the
-// engine (E-7, E-8, E-9), not the SDK: it rounds, merges and turns by its own code.
+// Moving things about in a 3D game, through the whole client, with the server of `world3d`.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createClient } from '../client';
-import { generateContract } from '../contract/generate';
 import type { GameContract } from '../contract/types';
 import { fromThree, toThree } from '../coords';
 import { BackendError } from '../errors';
-import type { ActionResult, Item, Rollback, Save, Spot } from '../index';
+import type { ActionResult, Item, Save, Spot } from '../index';
 import { L579, LOC, PLAYER } from '../rules/__tests__/helpers';
-import { memoryStorage } from '../storage';
-import { game579Raw, game579Scenes } from '../testing/config-fixtures';
-import { jsonResponse, type RecordedCall } from '../testing/fake-fetch';
-import { BASE, data, server, wireSave } from '../testing/fake-server';
-
-const contract: GameContract = generateContract(game579Raw, game579Scenes);
-const OVERLOOK = 'overlook-guid';
-const OVERLOOK_LEVEL = contract.resources.overlook.levels[0].id;
-const CRATE = 90001;
-const NODES = { [LOC]: 5341, [OVERLOOK]: 5342 };
-/** The Overlook is turned by 90 degrees, as in the test value of the contract. */
-const layout = [
-  { locationNodeId: NODES[LOC], nodeType: 2, resourceId: contract.places.startLocation.resourceId },
-  { locationNodeId: NODES[OVERLOOK], nodeType: 2, resourceId: contract.places.overlook.resourceId, originX: 10, originY: 20, originZ: 0, yaw: 90 },
-];
-
-type Row = Record<string, any>;
-
-/** Game 579: wood and stone are stacks that can be moved, the axe is one thing with an id for good, and there is a Crate. */
-function rules(is3d: boolean): Row {
-  const raw = structuredClone(game579Raw) as Row;
-  if (is3d) raw.is3d = true;
-  const resourceOf = (id: number): Row => raw.resources.find((r: Row) => r.resourceLevels.some((l: Row) => l.resourceLevelId === id));
-  resourceOf(L579.wood).meta = '{"canTx":1}';
-  resourceOf(L579.stone).meta = resourceOf(L579.axe1).meta = '{"canTx":1,"canDrag":1}';
-  resourceOf(L579.frono).resourceLevels[0].cap = 1000;
-  raw.resources.push({
-    resourceId: CRATE, name: 'Crate', rscType: 22, isUnique: true, status: 2, meta: '{}',
-    resourceLevels: [{ resourceLevelId: CRATE, resourceId: CRATE, level: 1, cap: 50, status: 2 }],
-  });
-  return raw;
-}
-
-const thing = (inventoryGuid: string, resourceLevelId: number, more: Row = {}): Row => ({ inventoryGuid, resourceLevelId, quantity: 1, status: 2, parentInvGuid: LOC, x: null, y: null, ...more });
-const wood = (guid: string, quantity: number, more: Row = {}): Row => thing(guid, L579.wood, { quantity, rscType: 20, ...more });
-const stone = (guid: string, quantity: number, more: Row = {}): Row => thing(guid, L579.stone, { quantity, rscType: 20, ...more });
-const axe = (more: Row = {}): Row => thing('axe', L579.axe1, { rscType: 3, ...more });
-const inBag = { parentInvGuid: PLAYER };
-const look = { sc: 2, fx: true };
-
-const awayFromZero = (n: number, digits: number): number => Number((Math.sign(n) * Number(`${Math.round(Number(`${Math.abs(n)}e${digits}`))}e-${digits}`)).toFixed(digits));
-
-/** What the server does with one request; nothing it was not asked for by this test file. */
-class World {
-  readonly rows: Map<string, Row>;
-  place = LOC;
-  /** The answers it remembers, by process guid. A restart forgets them. */
-  readonly answered = new Map<string, Row>();
-  /** What it did, for good: a guid is saved together with what it moved, so a second time fails, unless it is refused before. */
-  private readonly saved = new Set<string>();
-  /** Requests as they arrived, moves only. */
-  readonly moves: Row[] = [];
-  /** Numbers the server had to round. */
-  rounded = 0;
-  private made = 0;
-
-  constructor(rows: Row[]) {
-    this.rows = new Map(rows.map(r => [r.inventoryGuid, r]));
-  }
-
-  player = (): Row => ({ inventoryGuid: PLAYER, resourceLevelId: L579.frono, rscType: 7, quantity: 1, parentInvGuid: this.place, x: null, y: null });
-  at = (guid: string): Row[] => [...this.rows.values()].filter(r => r.parentInvGuid === guid || this.rows.get(r.parentInvGuid)?.parentInvGuid === guid);
-
-  private round(n: number, digits: number): number {
-    const now = awayFromZero(n, digits);
-    if (!Object.is(now, n)) this.rounded++;
-    return now;
-  }
-
-  private turn(yaw: number | undefined): number | undefined {
-    if (yaw === undefined) return undefined;
-    let turn = yaw % 360;
-    if (turn <= -180) turn += 360;
-    if (turn > 180) turn -= 360;
-    return Math.abs(turn) < 0.5 ? undefined : this.round(turn, 2);
-  }
-
-  /** The answer, or undefined when it fails while saving. */
-  process(body: Row): Row | undefined {
-    const known = this.answered.get(body.processGuid);
-    if (known) return known;
-    const no = (errCode: string): Row => ({ ...body, status: 6, errCode, errMsg: `${errCode}.` });
-    const done = (...affectedInventory: Row[]): Row => {
-      const answer = { ...body, status: 5, affectedInventory: affectedInventory.map(r => JSON.parse(JSON.stringify(r))) };
-      this.answered.set(body.processGuid, answer);
-      this.saved.add(body.processGuid);
-      return answer;
-    };
-    const row = this.rows.get(body.targetInvGuid);
-    const isRepeat = this.saved.has(body.processGuid);
-    if (row?.rscType === 24) {
-      if (isRepeat) return undefined;
-      this.place = this.place === LOC ? OVERLOOK : LOC;
-      return done({ ...places[this.place], qtyChg: 1 }, this.player());
-    }
-    this.moves.push(body);
-    const { destParentInvGuid: to, quantity, locX, locY, locZ = 0, locRot, unplace } = body;
-    if (!row || row.quantity === 0) return no('item_not_found');
-    if (!(quantity >= 1) || quantity > row.quantity) return no('quantity_out_of_range');
-    const isSame = to === row.parentInvGuid;
-    if (unplace && !isSame) return no('destination_not_found');
-    if ((locX === undefined) !== (locY === undefined)) return no('transfer_failed');
-    if (locX !== undefined && [locX, locY, locZ].some(n => Math.abs(n) > 1_000_000)) return no('position_out_of_range');
-    if (isRepeat) return undefined;
-    const isPoint = locX !== undefined && !unplace && to in NODES; // into a bag or a chest it is ignored
-    const position = isPoint ? { x: this.round(locX, 3), y: this.round(locY, 3), z: this.round(locZ, 3) } : { x: null, y: null, z: undefined };
-    const put = (r: Row): Row => (this.rows.set(r.inventoryGuid, r), r);
-    if (isSame) {
-      if (!isPoint && !unplace) return done({ ...row, qtyChg: 0 });
-      return done({ ...put({ ...row, ...position, ...(isPoint && locRot !== undefined && { rot: this.turn(locRot) }) }), qtyChg: quantity });
-    }
-    if (row.resourceLevelId === L579.axe1) {
-      return done({ ...row, quantity: 0, qtyChg: -1 }, { ...put({ ...row, parentInvGuid: to, ...position, rot: isPoint ? this.turn(locRot) : undefined }), qtyChg: 1 });
-    }
-    const alike = this.at(to).filter(r => r.parentInvGuid === to && r.resourceLevelId === row.resourceLevelId);
-    const onto = isPoint ? undefined : alike.find(r => r.quantity > 0 && r.x === null);
-    const emptied = alike.find(r => r.quantity === 0); // used again, with its id
-    const fresh = { ...row, inventoryGuid: emptied?.inventoryGuid ?? `server-${++this.made}`, parentInvGuid: to, quantity: 0, ...position, rot: isPoint ? this.turn(locRot) : undefined, sc: undefined, fx: undefined };
-    const left = put({ ...row, quantity: row.quantity - quantity });
-    const now = put({ ...(onto ?? fresh), quantity: (onto?.quantity ?? 0) + quantity });
-    return done({ ...left, qtyChg: -quantity }, { ...now, qtyChg: quantity });
-  }
-}
-
-const places: Record<string, Row> = {
-  [LOC]: { inventoryGuid: LOC, resourceLevelId: L579.startLocation, rscType: 13, quantity: 1, nodeId: NODES[LOC], x: null, y: null },
-  [OVERLOOK]: { inventoryGuid: OVERLOOK, resourceLevelId: OVERLOOK_LEVEL, rscType: 13, quantity: 1, nodeId: NODES[OVERLOOK], x: null, y: null },
-};
-const nav = (inventoryGuid: string, parentInvGuid: string): Row => thing(inventoryGuid, L579.toOverlook, { rscType: 24, parentInvGuid, x: 1, y: 1 });
-
-/** Decides what becomes of a request: `act` lets the server do it and gives the answer. */
-type Fate = (act: () => Response, body: Row) => Response | Promise<Response>;
-const offline = (): never => {
-  throw new TypeError('offline');
-};
-const lost: Fate = act => (act(), offline());
-
-async function open(rows: Row[] = [], { is3d = true, optimistic = false } = {}) {
-  const world = new World([nav('go', LOC), nav('back', OVERLOOK), thing('gold', L579.gold, { quantity: 99, rscType: 1, ...inBag }), ...rows]);
-  /** For the next requests, in order; the server just answers the others. */
-  const fates: Fate[] = [];
-  const control = { isDown: false, always: undefined as Fate | undefined };
-  const read = (answer: () => unknown) => () => (control.isDown ? offline() : data(answer()));
-  const s = server({
-    'GET /GameConfig/579': () => data(rules(is3d)),
-    'GET /GameState/latestForGame/579': () => data(1),
-    'GET /GameState/1': read(() => ({ ...wireSave(1), inventory: [...Object.values(places), world.player(), wireSave(1).inventory.find(i => i.inShop), ...world.at(PLAYER)] })),
-    'GET /Processes/updateProcesses': () => data([]),
-    'GET /LocationMaps/forGame/579': () => data([{ locationMapId: 7 }]),
-    'GET /LocationNodes/forMap/7': () => data(layout),
-    ...Object.fromEntries(Object.keys(NODES).flatMap(guid => [
-      [`GET /Inventories/forLocation/${guid}`, read(() => world.at(guid))],
-      ...['Stories', 'LocationStories'].map(what => [`GET /${what}/forLocation/${guid}`, () => data([])]),
-    ])),
-    'POST /Processes': (call: RecordedCall) => {
-      const body = JSON.parse(call.body ?? '');
-      // A start of a workflow that is no trip: this server has none.
-      const act = (): Response => {
-        if (body.procType !== 1 && world.rows.get(body.targetInvGuid)?.rscType !== 24) return jsonResponse(400, { message: 'No.', code: 'no' });
-        const answer = world.process(body);
-        return answer ? data(answer) : jsonResponse(400, {});
-      };
-      return (fates.shift() ?? control.always ?? (go => go()))(act, body);
-    },
-  });
-  const client = createClient({ contract, baseUrl: BASE, storage: memoryStorage(), fetch: s.impl, optimistic });
-  await client.players.guest();
-  const save: Save<GameContract> = await client.saves.latestOrNew();
-  const undone: Rollback[] = [];
-  save.on('rollback', u => undone.push(u));
-  const sent = (): Row[] => s.calls.filter(c => c.route === 'POST /Processes').map(c => JSON.parse(c.body ?? ''));
-  const here = (): Row => Object.fromEntries(save.inventory.list('place').filter(i => i.key !== 'toOverlook').map(i => [i.id, i.placement]));
-  const bag = (): string[] => save.inventory.list().filter(i => i.key !== 'gold').map(i => `${i.id}:${i.quantity}`);
-  return { s, save, world, fates, control, undone, sent, here, bag, codes: () => undone.map(u => [u.call, u.subject, u.reason.code]) };
-}
-
-const at = (x: number, y: number, z = 0, more: Row = {}): Row => ({ x, y, z, yaw: 0, scale: 1, mirror: false, ...more });
-const code = async (p: Promise<ActionResult<GameContract>>): Promise<string | undefined> => (await p).reason?.code;
-const locKeys = (body: Row): Row => Object.fromEntries(Object.entries(body).filter(([key]) => ['locX', 'locY', 'locZ', 'locRot', 'unplace'].includes(key)));
+import { data } from '../testing/fake-server';
+import { jsonResponse } from '../testing/fake-fetch';
+import { CRATE, NODES, OVERLOOK, at, axe, code, contract, inBag, locKeys, look, lost, offline, open, stone, thing, wood, type Fate, type Row } from '../testing/world3d';
 
 describe.each([false, true])('putting things somewhere (optimistic: %s)', optimistic => {
   it('drops part of a stack at a point; each drop is a thing of its own', async () => {
@@ -423,6 +244,92 @@ describe.each([false, true])('putting things somewhere (optimistic: %s)', optimi
   });
 });
 
+describe('a repeat whose answer the server has forgotten', () => {
+  beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
+  afterEach(() => void vi.useRealTimers());
+  /** The server acts, its answer is lost, and it is restarted before the repeat arrives. */
+  const forgotten = async (w: Awaited<ReturnType<typeof open>>, make: (save: Save<GameContract>) => Promise<ActionResult<GameContract>>) => {
+    w.fates.push(lost);
+    const call = make(w.save);
+    w.world.answered.clear();
+    const shown = [w.here(), w.bag()];
+    await vi.advanceTimersByTimeAsync(1000);
+    return { result: await call, shown };
+  };
+  const reads = (w: Awaited<ReturnType<typeof open>>): number => w.s.routes().filter(r => r === 'GET /GameState/1').length;
+
+  it('a drop: it happened, with what it changed, and the thing stays where it is shown', async () => {
+    const w = await open([axe(inBag)], { optimistic: true });
+    const { result, shown } = await forgotten(w, save => save.drop('axe', { at: { x: 1, y: 2 } }));
+    expect(result).toMatchObject({ status: 'awarded', quantity: 1, changes: [{ key: 'axe', delta: -1 }] });
+    expect(result).not.toHaveProperty('changesUnknown');
+    expect([w.here(), w.bag()]).toEqual(shown);
+    expect([w.here(), w.undone, w.sent().length, reads(w)]).toEqual([{ axe: at(1, 2) }, [], 2, 2]);
+  });
+
+  const inCrate = [thing('crate', CRATE, { rscType: 22 }), wood('put', 3, { parentInvGuid: 'crate' })];
+  it.each<[string, Row[], (save: Save<GameContract>) => Promise<ActionResult<GameContract>>, Row[]]>([
+    ['a pick-up', [wood('floor', 3)], save => save.pickUp('floor', { quantity: 2 }), [{ key: 'wood', delta: 2 }]],
+    ['a put', [inCrate[0], wood('mine', 3, inBag)], save => save.put('mine', 'crate'), [{ key: 'wood', delta: -3 }]],
+    ['a take', inCrate, save => save.take('put'), [{ key: 'wood', delta: 3 }]],
+    ['a move', [axe({ x: 1, y: 1 })], save => save.move('axe', { x: 2, y: 2 }), []],
+    ['unplace', [axe({ x: 1, y: 1 })], save => save.unplace('axe'), []],
+  ])('%s', async (_, rows, make, changes) => {
+    const w = await open(rows, { optimistic: true });
+    const { result } = await forgotten(w, make);
+    expect(result).toMatchObject({ status: 'awarded', changes });
+    expect(result.changes).toHaveLength(changes.length);
+    expect(result).not.toHaveProperty('changesUnknown');
+    expect(w.undone).toEqual([]);
+  });
+
+  it('is believed also when the thing is somewhere else again by then', async () => {
+    const w = await open([axe({ x: 1, y: 1 })], { optimistic: true });
+    w.fates.push(lost);
+    const call = w.save.move('axe', { x: 2, y: 2 });
+    w.world.answered.clear();
+    w.world.rows.set('axe', axe({ x: 9, y: 9 })); // another tab
+    await vi.advanceTimersByTimeAsync(1000);
+    expect((await call).status).toBe('awarded');
+    expect([w.here(), w.undone]).toEqual([{ axe: at(9, 9) }, []]);
+  });
+
+  it('a trip: the player is there, and what it brought is not known', async () => {
+    const w = await open([], { optimistic: true });
+    const { result } = await forgotten(w, save => save.travel('toOverlook.travel'));
+    expect(result).toMatchObject({ status: 'awarded', place: { key: 'overlook' }, changes: [], changesUnknown: true });
+    expect([w.save.place?.key, w.undone]).toEqual(['overlook', []]);
+  });
+
+  it('when the save cannot be read either it is not known how things are: unconfirmed', async () => {
+    const w = await open([axe(inBag)], { optimistic: true });
+    w.fates.push(lost);
+    const call = w.save.drop('axe', { at: { x: 1, y: 2 } }).catch((e: BackendError) => [e.kind, e.code]);
+    w.world.answered.clear();
+    w.control.isDown = true;
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(await call).toEqual(['unreachable', 'unconfirmed']);
+    expect(w.codes()).toEqual([['drop', 'axe', 'unconfirmed']]);
+  });
+});
+
+describe.each([false, true])('what the server says about places and positions (optimistic: %s)', optimistic => {
+  it('a move from a place the player has left is place_changed', async () => {
+    const w = await open([axe({ x: 1, y: 1 })], { optimistic });
+    w.world.place = OVERLOOK; // another tab
+    expect((await w.save.pickUp('axe')).reason).toEqual({ code: 'place_changed', message: 'You are somewhere else now.' });
+    expect(w.codes()).toEqual(optimistic ? [['pickUp', 'axe', 'place_changed']] : []);
+    await w.save.catchUp();
+    expect(w.save.place?.key).toBe('overlook');
+  });
+
+  it('a move that changes nothing has no changes', async () => {
+    const w = await open([axe({ x: 1, y: 1 })], { optimistic });
+    w.fates.push((_, body) => data({ ...body, status: 5, affectedInventory: [{ ...axe({ x: 1, y: 1 }), qtyChg: 0 }] }));
+    expect(await w.save.move('axe', { x: 1, y: 1 })).toMatchObject({ status: 'awarded', changes: [], stats: [] });
+  });
+});
+
 /** Never called: it only has to compile. Three.js marks its vectors so; their y is the height, which a spot has in z. */
 export function aVectorIsNoSpot(save: Save<GameContract>, point: { x: number; y: number; z: number; readonly isVector3: true }, spot: Spot, item: Item<GameContract>): void {
   // @ts-expect-error: convert it with `fromThree`
@@ -570,7 +477,11 @@ it('the recipe of the README: what is dropped where the player looks is drawn th
   expect(find('axe')).toMatchObject({ placement: at(1, 0, 2, { yaw: 180 }) });
 });
 
-describe.each([false, true])('whatever gets lost, things stand where the server has them (optimistic: %s)', optimistic => {
+describe.each([
+  { optimistic: false, isOld: false },
+  { optimistic: true, isOld: false },
+  { optimistic: true, isOld: true },
+])('whatever gets lost, things stand where the server has them ($optimistic, engine before chunk E: $isOld)', ({ optimistic, isOld }) => {
   beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
   afterEach(() => void vi.useRealTimers());
 
@@ -586,6 +497,7 @@ describe.each([false, true])('whatever gets lost, things stand where the server 
     for (let round = 0; round < 100; round++) {
       const w = await open([axe({ x: 0, y: 0, rot: 45, ...look }), wood('wood', 5, inBag), stone('stone', 4, { x: -1, y: -1, ...look }), stone('loose', 2)], { optimistic });
       const { save, world, control } = w;
+      world.isOld = isOld;
       control.always = act => {
         const chance = random(10);
         if (chance < 5) return act();

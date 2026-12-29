@@ -152,6 +152,7 @@ export function mapProcess(raw: unknown): Process {
     autoProcesses: Array.isArray(w.autoProcesses) ? w.autoProcesses.map(mapProcess) : undefined,
     errMsg: optStr(w.errMsg),
     errCode: optStr(w.errCode),
+    replayed: bool(w.replayed) || undefined,
     warnMsg: optStr(w.warnMsg),
     infoMsg: optStr(w.infoMsg),
     buffedQuantity: num(w.buffedQuantity),
@@ -195,7 +196,7 @@ export function latestServerNow(processes: readonly Process[]): number | undefin
 }
 
 /** Wire fields of a process that describe one response, not the process: dropped from a PUT body. */
-const RESPONSE_ONLY_FIELDS = ['errMsg', 'errCode', 'warnMsg', 'infoMsg', 'serverNow', 'modifiedProcesses', 'autoProcesses', 'jwtToken'] as const;
+const RESPONSE_ONLY_FIELDS = ['errMsg', 'errCode', 'replayed', 'warnMsg', 'infoMsg', 'serverNow', 'modifiedProcesses', 'autoProcesses', 'jwtToken'] as const;
 
 /**
  * A request input as a full inventory row with `qtyChg: 0` (the built-in client sends `Inventory[]`). The server answers
