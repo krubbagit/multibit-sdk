@@ -11,7 +11,7 @@ export type { Frame } from './placement';
 /** An entry of `save.layout()`. */
 export interface Volume extends Frame {
   readonly id: string;
-  /** Only places of one map are compared: each map has a world of its own. */
+  /** Only places on the map of the current one are compared: each map has a world of its own. Without a current one, all are. */
   readonly map: string;
   readonly size?: { readonly x: number; readonly y: number; readonly z: number };
 }
@@ -61,6 +61,8 @@ const depthIn = ({ place: { origin }, cos, sin, x, y, z }: Box, point: WorldPoin
 /**
  * Follows a player through the places of `save.layout()`, from `start` on, which is `save.place`. The smallest place wins.
  * Tell the game with `save.enterPlace` when `step` gives a place.
+ * @param start needed when the game has more than one map: without it, or when it is not in the layout, the first step takes
+ * the smallest place with the point in it on any map, and `step` never leaves that map. `reset` puts it right.
  * @param margin how many metres behind its walls a place is entered, at most a quarter of its side
  */
 export function trackPlaces<P extends Volume>(layout: readonly P[], start: { readonly id?: string } | undefined, margin = 0.25): Walk<P> {

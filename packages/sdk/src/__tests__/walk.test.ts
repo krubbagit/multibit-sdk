@@ -65,6 +65,15 @@ describe('which place it is', () => {
     expect(way([hall, next], 'hall', [p(4, 0), p(4.9, 0), p(5.1, 0), p(4, 0), p(3.1, 0), p(2.9, 0)])).toEqual(['next', 'hall']);
   });
 
+  it('two of one size that overlap: standing in both changes nothing, whichever is the current one', () => {
+    const next = box('next', [8, 0, 0], [10, 10, 3]);
+    for (const layout of [[hall, next], [next, hall]]) {
+      for (const [start, x] of [['hall', 4.7], ['next', 3.3], ['hall', 3.3], ['next', 4.7]] as const) {
+        expect(way(layout, start, Array(10).fill(p(x, 0)))).toEqual([]);
+      }
+    }
+  });
+
   it('a room within a hall: 0.25 m inside, and out again as soon as it is left', () => {
     const cabin = box('cabin', [0, 0, 0], [4, 4, 3]); // to 2
     expect(way([hall, cabin], 'hall', [p(1.8, 0), p(1.7, 0), p(1.9, 0), p(2.01, 0)])).toEqual(['cabin', 'hall']);
@@ -132,6 +141,14 @@ describe('which place it is', () => {
   it('without a start: the smallest with the point, without a margin', () => {
     const cabin = box('cabin', [0, 0, 0], [4, 4, 3]);
     for (const start of [undefined, 'gone']) expect(way([hall, cabin, lab], start, [p(50, 0), p(1.95, 0)])).toEqual(['cabin']);
+  });
+
+  it('without a start the places of all maps count, until one is entered or `reset`', () => {
+    const other = box('other', [0, 0, 0], [5, 5, 3], 0, '8');
+    const walk = trackPlaces([hall, other], undefined);
+    expect([walk.step(p(0, 0))?.id, walk.step(p(4, 0))]).toEqual(['other', undefined]);
+    walk.reset(hall);
+    expect([walk.step(p(0, 0)), walk.place?.id]).toEqual([undefined, 'hall']);
   });
 
   it('`reset` moves without a report', () => {
