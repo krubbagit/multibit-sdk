@@ -223,7 +223,7 @@ could only be checked after the save was read again, and was never shown.
 Two codes of a `rollback` to know:
 
 - `place_changed`: the player is somewhere else by the turn of the call, so the thing you dropped is back in the bag.
-- `unconfirmed`: an answer was lost, and **it is not known whether the call happened**. Show the message and let the player look.
+- `unconfirmed`: an answer was lost, or the server failed while saving a move, and **it is not known whether the call happened**. Show the message and let the player look.
   Never send the call again by yourself: it could happen twice. The promise is `failed` with this code, or throws an error that has it
   as its `code`.
 
@@ -385,7 +385,7 @@ A refusal (not enough gold, on cooldown, server says no) is a normal result: `st
 
 | `kind` | Meaning |
 |---|---|
-| `unreachable` | No answer, half an answer, or none within 30 seconds. The save is read again before its next use, so trying again is safe, but not when `code` is `unconfirmed` (only with `optimistic`): then it may have happened. |
+| `unreachable` | No answer, half an answer, or none within 30 seconds. The save is read again before its next use, so trying again is safe, but not when `code` is `unconfirmed` (with `optimistic`, or for a move the server failed to save): then it may have happened. |
 | `auth` | Not signed in. Call `players.guest()`, or ask a player with an email to sign in again. |
 | `rejected` | The server refused something other than an action, such as opening a save. With `optimistic` also a save that stayed busy (`code: 'SaveBusy'`). |
 | `not-found` | No such game or save. |

@@ -34,7 +34,7 @@ const lumber = (inventoryGuid: string, parentInvGuid: string, quantity: number):
 const axe = (parentInvGuid: string): Inventory =>
   inv({ inventoryGuid: 'axe', resourceLevelId: L579.axe1, rscType: ResourceType.Gear, parentInvGuid });
 const crate = inv({ inventoryGuid: 'crate', resourceLevelId: CRATE, rscType: ResourceType.Chest, parentInvGuid: LOC });
-const no = (kind: BackendErrorKind, code?: string): BackendError => new BackendError(kind, `${code ?? kind}.`, { code });
+const no = (kind: BackendErrorKind, code?: string): BackendError => new BackendError(kind, `${code ?? kind}.`, { code, ...(kind === 'rejected' ? { status: 400 } : {}) });
 
 /** A request on its way. The test says when the server acts on it and what comes back. */
 interface Sent {
@@ -193,10 +193,10 @@ describe('optimistic: moves', () => {
     await settle();
     told.length = 0;
     rows.delete('axe'); // another tab took it
-    sent[0].fail(no('rejected'));
-    expect(await code(calls[0])).toBe('rejected');
+    sent[0].fail(no('rejected', 'item_not_found'));
+    expect(await code(calls[0])).toBe('item_not_found');
     // The unrelated one goes on. The other is told at once, although the answer to the one before it is not there yet.
-    expect(codes()).toEqual([['pickUp', 'axe', 'rejected'], ['put', 'axe', 'target_missing']]);
+    expect(codes()).toEqual([['pickUp', 'axe', 'item_not_found'], ['put', 'axe', 'target_missing']]);
     expect(told).toEqual([[nowhere, 2]]);
     await settle();
     expect(sent).toHaveLength(2);
@@ -411,9 +411,9 @@ describe('optimistic: what goes wrong', () => {
       throw no('unreachable');
     };
     const call = save.pickUp('axe');
-    sent[0].fail(no('rejected'));
-    expect(await code(call)).toBe('rejected');
-    expect([where(save, 'axe').floor, codes()]).toEqual([['axe:1'], [['pickUp', 'axe', 'rejected']]]);
+    sent[0].fail(no('rejected', 'write_forbidden'));
+    expect(await code(call)).toBe('write_forbidden');
+    expect([where(save, 'axe').floor, codes()]).toEqual([['axe:1'], [['pickUp', 'axe', 'write_forbidden']]]);
     backend.handlers.loadGame = load;
     backend.calls.length = 0;
     void save.pickUp('axe');
@@ -755,6 +755,51 @@ describe('optimistic: a call that does not get through', () => {
     });
   });
 
+  describe.each([true, false])('a 400 without a code, optimistic: %s', optimistic => {
+    const unreadable = (b: FakeBackend): void => void (b.handlers.loadGame = () => Promise.reject(offline()));
+
+    it('on a move that happened: its result, after one read and no repeat', async () => {
+      const { save, sent, backend, undone } = await open([lumber('floor', LOC, 3)], { optimistic });
+      const call = save.pickUp('floor', { quantity: 2 });
+      sent[0].fail(no('rejected'), true);
+      expect(await call).toMatchObject({ status: 'awarded', quantity: 2, changes: [{ key: 'lumber', delta: 2 }] });
+      await wait(60_000);
+      expect([sent.length, reads(backend), undone]).toEqual([1, 1, []]);
+      expect(where(save, 'lumber')).toEqual({ floor: ['floor:1'], bag: ['server-1:2'], crate: [] });
+    });
+
+    it('on a move that did not happen: failed with the reason of the server', async () => {
+      const { save, sent, backend, codes } = await open([axe(LOC)], { optimistic });
+      const call = save.pickUp('axe');
+      sent[0].fail(no('rejected'));
+      expect(await call).toMatchObject({ status: 'failed', reason: { code: 'rejected', message: 'rejected.' } });
+      await wait(60_000);
+      expect([sent.length, reads(backend), where(save, 'axe').floor]).toEqual([1, 1, ['axe:1']]);
+      expect(codes()).toEqual(optimistic ? [['pickUp', 'axe', 'rejected']] : []);
+    });
+
+    it('on a move, and the save cannot be read: throws as unconfirmed', async () => {
+      const { save, sent, backend, codes } = await open([axe(LOC)], { optimistic });
+      const call = save.pickUp('axe');
+      unreadable(backend);
+      sent[0].fail(no('rejected'), true);
+      await expect(call).rejects.toMatchObject({ kind: 'unreachable', code: 'unconfirmed' });
+      expect([sent.length, codes()]).toEqual([1, optimistic ? [['pickUp', 'axe', 'unconfirmed']] : []]);
+    });
+
+    it.each<[string, (save: AnySave) => Promise<{ reason?: { code: string } }>, string | undefined]>([
+      ['with a code, on a move', save => save.pickUp('axe'), 'write_forbidden'],
+      ['on a run', save => save.run('wood.buy'), undefined],
+    ])('but %s it is a refusal, whatever the save tells', async (_, make, given) => {
+      const { save, sent, backend } = await open([axe(LOC)], { optimistic });
+      const call = make(save);
+      unreadable(backend);
+      sent[0].fail(no('rejected', given), true);
+      expect(await code(call)).toBe(given ?? 'rejected');
+      expect([sent.length, reads(backend)]).toEqual([1, optimistic ? 1 : 0]);
+    });
+  });
+
   describe('a run', () => {
     it('that is repeated reads the save again, because the answer can lack rows', async () => {
       const { save, sent, backend, rows, undone } = await open();
@@ -888,7 +933,7 @@ describe('optimistic: a call that does not get through', () => {
       throw offline();
     };
     const refused = save.pickUp('axe');
-    sent[0].fail(no('rejected'));
+    sent[0].fail(no('rejected', 'write_forbidden'));
     await refused;
     backend.calls.length = 0;
     const calls = [save.pickUp('axe'), save.pickUp('floor')];
@@ -903,7 +948,7 @@ describe('optimistic: a call that does not get through', () => {
       throw offline();
     };
     await wait();
-    sent[2].fail(no('rejected'));
+    sent[2].fail(no('rejected', 'write_forbidden'));
     await calls[1];
     const last = [save.pickUp('floor'), save.run('wood.buy')];
     await wait(31_000);

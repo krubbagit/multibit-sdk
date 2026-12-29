@@ -692,10 +692,9 @@ export class Save<C extends GameContract> {
     isProof: boolean,
     predict: (at: Snapshot) => Snapshot,
   ): Sending<C> {
-    const send = (): Promise<Process> => this.backend.startProcess(request);
     return this.optimistic
-      ? { predict, send: () => this.insist(send, apply, happened, isProof), apply: (result: ActionResult<C>) => result }
-      : { send, apply, failed: e => this.refusedOrThrow(e) };
+      ? { predict, send: () => this.insist(request, apply, happened, isProof), apply: (result: ActionResult<C>) => result }
+      : { send: () => this.backend.startProcess(request), apply, failed: e => this.refusedOrThrow(e, isUnclear(request, e) ? happened : undefined) };
   }
 
   /**
@@ -703,15 +702,15 @@ export class Save<C extends GameContract> {
    * repeat after the first one, and with the same answer. Once it has forgotten that answer it refuses the repeat, or
    * fails. So only then does the save tell what happened; before, the first one could still be on its way.
    * When it did not happen, the save is read again before anybody is told.
-   * After a lost answer only that read can settle it. When it cannot be made, does not settle it (`isProof`), or there was
-   * no answer to any attempt, the outcome is not known: `unconfirmed`.
+   * After a lost answer, or one that leaves it open (`isUnclear`), only that read can settle it. When it cannot be made,
+   * does not settle it (`isProof`), or there was no answer to any attempt, the outcome is not known: `unconfirmed`.
    */
-  private async insist(send: () => Promise<Process>, apply: Applying<C>, happened: Finding<C>, isProof: boolean): Promise<ActionResult<C>> {
+  private async insist(request: StartProcessRequest, apply: Applying<C>, happened: Finding<C>, isProof: boolean): Promise<ActionResult<C>> {
     for (let n = 0, unsure = false; ; n++) {
       let result: ActionResult<C> | undefined;
       let error: unknown;
       try {
-        result = await apply(await send(), unsure);
+        result = await apply(await this.backend.startProcess(request), unsure);
       } catch (e) {
         error = e;
         if (isRefusal(e) && !isPassing(e)) result = failed(reasonOf(e));
@@ -719,7 +718,7 @@ export class Save<C extends GameContract> {
       if (result && result.status !== 'failed') return result;
       const isSettled = SETTLED.includes(result?.reason?.code);
       const look = result || n === MAX_REPEATS || !isPassing(error) || (unsure && (error as BackendError).kind === 'server');
-      unsure ||= isLost(error);
+      unsure ||= isLost(error) || isUnclear(request, error);
       if (look) {
         await this.readAgain();
         const found = unsure && !isSettled && !this.stale && happened();
@@ -727,7 +726,7 @@ export class Save<C extends GameContract> {
       }
       if (result) {
         if (!unsure || isSettled) return result;
-        if (this.stale) throw unconfirmed(this.isOpen(this) ? 'unreachable' : 'precondition');
+        if (this.stale) throw this.unread();
         return isProof ? result : failed(UNCONFIRMED);
       }
       await this.pause(error, n).catch((e: unknown) => {
@@ -1018,8 +1017,14 @@ export class Save<C extends GameContract> {
     }
   }
 
-  private async refusedOrThrow(e: unknown): Promise<ActionResult<C>> {
+  /** `happened` is given when the refusal does not tell whether the call happened, so that the save has to. */
+  private async refusedOrThrow(e: unknown, happened?: Finding<C>): Promise<ActionResult<C>> {
     if (isRefusal(e)) {
+      if (happened) {
+        await this.readAgain();
+        if (this.stale) throw this.unread();
+        return happened() ?? failed(reasonOf(e));
+      }
       // The local check allowed this and the server did not, so what this page knows may be out of date: read it again next time.
       this.stale = true;
       return failed(reasonOf(e));
@@ -1031,6 +1036,11 @@ export class Save<C extends GameContract> {
   private async lost(e: unknown): Promise<never> {
     if (isLost(e)) await this.readAgain();
     throw e;
+  }
+
+  /** For a call that only the save could tell about, when it could not be read. */
+  private unread(): BackendError {
+    return unconfirmed(this.isOpen(this) ? 'unreachable' : 'precondition');
   }
 
   private async readAgain(): Promise<void> {
@@ -1369,6 +1379,10 @@ function assertQuantity(quantity: number): void {
 }
 
 const isRefusal = (e: unknown): e is BackendError => e instanceof BackendError && e.kind === 'rejected';
+
+/** A 400 without a code. For a move it is a failure while saving or after, so it may have happened; for a start it is a refusal. */
+const isUnclear = ({ procType }: StartProcessRequest, e: unknown): boolean =>
+  procType === ProcessType.IsTransfer && isRefusal(e) && e.status === 400 && !e.code;
 
 /** The server may have acted although its answer never came. */
 const isLost = (e: unknown): boolean => e instanceof BackendError && ['unreachable', 'server', 'invalid-response'].includes(e.kind);
