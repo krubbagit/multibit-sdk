@@ -48,6 +48,7 @@ For AI coding agents. The README has the full example and the table of calls.
 - In a 3D game (`save.is3d`, or `is3d` in the contract) follow "3D" in the README:
   - Draw from `item.placement`, and never convert by hand: use `toThree` and `fromThree` of `@multibit/sdk/coords`, always with the frame of
     `save.place`. Find that by `id` at each use: `layout.find(p => p.id === save.place?.id)`, with `layout` from `await save.layout()`.
+    Check that it was found: a place added since is not in there until the save is opened again (`client.saves.load(save.id)`), and an undefined place throws.
   - Always give `save.drop` a spot: `{ at }`. Something at the place without a `placement` needs one: `save.move(item, at)` when it has `canMove`, or show it in a
     list. `canMove` does not mean that it should be drawn: a quest or a token can have it.
   - Make no call per frame. Move the mesh while the player drags it, and call `save.move` once at the end.

@@ -531,11 +531,13 @@ it('the recipe of the README: what is dropped where the player looks is drawn th
   const { save } = await open([axe(inBag), stone('stone', 1, { x: 1, y: 1, rot: 30 })], { optimistic: true });
 
   const layout = await save.layout();
-  const here = () => layout.find(p => p.id === save.place?.id)!;
+  const here = () => layout.find(p => p.id === save.place?.id);
   function draw() {
+    const place = here();
+    if (!place) return;
     for (const item of save.inventory.list('place')) {
       if (!item.placement) continue;
-      const { x, y, z, rotationY } = toThree(item.placement, here());
+      const { x, y, z, rotationY } = toThree(item.placement, place);
       const mesh = meshOf(item);
       mesh.position.set(x, y, z);
       mesh.rotation.y = rotationY;
@@ -543,10 +545,12 @@ it('the recipe of the README: what is dropped where the player looks is drawn th
     }
   }
   function putDown(item: Item<typeof contract>, hit: { point: Vector3 }) {
-    void save.drop(item, { at: fromThree({ ...hit.point, rotationY: player.rotation.y }, here()) });
+    const place = here();
+    if (place) void save.drop(item, { at: fromThree({ ...hit.point, rotationY: player.rotation.y }, place) });
   }
   function push(item: Item<typeof contract>, hit: { point: Vector3 }) {
-    if (item.canMove) void save.move(item, fromThree(hit.point, here()));
+    const place = here();
+    if (place && item.canMove) void save.move(item, fromThree(hit.point, place));
   }
 
   const find = (id: string) => [...save.inventory.list(), ...save.inventory.list('place')].find(i => i.id === id)!;

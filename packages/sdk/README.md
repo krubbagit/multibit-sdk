@@ -118,7 +118,7 @@ setInterval(() => {
 | `save.navs()` | The ways out of the current place, each with a `name`, where it leads (`to`, `toName`) and a `reason` when the player cannot use it now. |
 | `save.travel(nav)` | Travels with one of them. On arrival the result has `place` and `save` shows the new place. |
 | `save.stories()` | The stories that play on arrival at the current place, in order. |
-| `save.peek(place)` | Another place, as the player left it or as it was read ahead: `name`, `imageUrl`, `items`. Undefined when it was not read. |
+| `save.peek(place)` | Another place, as the player left it or as it was read ahead: `name`, `imageUrl`, `items`. Undefined when it was not read. Of two places that are the same location it gives the one read first, which need not be the current one: see its `id`. |
 | `save.is3d` / `save.layout()` | Whether the game is in 3D, and where all its places are. See 3D. |
 | `save.pickUp(item)` / `save.drop(item)` | Takes something lying at the place into the bag, or leaves something from the bag there. Items that allow it have `canPickUp` / `canDrop` in `inventory.list`. `{ quantity }` moves part of a stack. In a 3D game `drop` also takes `{ at }`, the spot where it goes. |
 | `save.move(item, at)` / `save.unplace(item)` | 3D games: puts something at the place on another spot there, or takes its position away. Items that allow a `move` have `canMove`. See 3D. |
@@ -507,12 +507,14 @@ the SDK.
 import { fromThree, toThree } from '@multibit/sdk/coords';
 
 const layout = await save.layout();                        // every place, with where it is; one read for as long as the save is open
-const here = () => layout.find(p => p.id === save.place?.id)!;   // look it up at each use: a trip changes it
+const here = () => layout.find(p => p.id === save.place?.id);   // look it up at each use: a trip changes it
 
 function draw() {                                          // at the start, on 'change', and after an arrival
+  const place = here();
+  if (!place) return;                                      // newer than `layout`: open the save again, see below
   for (const item of save.inventory.list('place')) {
     if (!item.placement) continue;                         // it lies here, but nowhere in particular: see below
-    const { x, y, z, rotationY } = toThree(item.placement, here());
+    const { x, y, z, rotationY } = toThree(item.placement, place);
     const mesh = meshOf(item);
     mesh.position.set(x, y, z);
     mesh.rotation.y = rotationY;
@@ -521,10 +523,12 @@ function draw() {                                          // at the start, on '
 }
 
 function putDown(item: Item<typeof contract>, hit: { point: Vector3 }) {      // from the bag
-  void save.drop(item, { at: fromThree({ ...hit.point, rotationY: player.rotation.y }, here()) });
+  const place = here();
+  if (place) void save.drop(item, { at: fromThree({ ...hit.point, rotationY: player.rotation.y }, place) });
 }
 function push(item: Item<typeof contract>, hit: { point: Vector3 }) {         // it stands here already, and keeps its turn
-  if (item.canMove) void save.move(item, fromThree(hit.point, here()));
+  const place = here();
+  if (place && item.canMove) void save.move(item, fromThree(hit.point, place));
 }
 ```
 
@@ -534,13 +538,20 @@ function push(item: Item<typeof contract>, hit: { point: Vector3 }) {         //
 - **Always convert with the place that `save.place` is**, found by its `id`. A spot in `drop` and `move` is relative to that place, as
   `placement` is. The frame of a room that the player only sees, or has walked into without a `travel`, puts the thing metres
   away. Do not look a place up by `key`: two places can be the same location, and one that is newer than the contract has no key.
-- **Units.** `yaw` is always degrees, and positive turns +x toward +y. `rotationY` is always radians, for `rotation.y`. A camera's
-  `rotation.y` is where it looks only with `camera.rotation.order = 'YXZ'`. `placement.mirror` is a negative `scale.x`.
+- **A place can be missing from `layout`:** one that the designer added after it was read, as it is read once for as long as the save is
+  open. Then `toThree` and `fromThree` throw when they are given `undefined` for it, and do not compile with what may be undefined. Draw
+  and drop nothing there. When `save.pending` is 0, open the save again with `client.saves.load(save.id)`, and use the new one from then
+  on: its listeners, its `layout()`, its items. Do that once for a place, not in a loop.
+- **Never pass a vector or the result of `toThree` as a spot.** `save.move(item, hit.point)` is wrong: height and y would be swapped. TypeScript
+  refuses a `Vector3` there, but not other objects with x, y and z. `fromThree` makes the spot.
+- **Units.** `yaw` is always degrees, and positive turns +x toward +y. `rotationY` is always radians, for `rotation.y`. The
+  `rotation.y` of a camera, or of anything turned by `lookAt` or a quaternion, is its whole turn only with
+  `rotation.order = 'YXZ'`. `placement.mirror` is a negative `scale.x`.
 - **A group for each place** works too: put it at `toThree({ x: 0, y: 0 }, place)` with its `rotationY`, and add things to it with
   `toThree(item.placement)`, without a place.
 - **`layout`** gives `origin`, `yaw` and, when the designer set one, `size` of each place. The box of a room is
-  `new BoxGeometry(size.x, size.z, size.y)`, with its middle `size.z / 2` above the origin. When all your places are at 0, 0, 0, the
-  designer has not set them. `layout()` throws a `BackendError` when it cannot be read, and the next call tries again.
+  `new BoxGeometry(size.x, size.z, size.y)`, with its middle `size.z / 2` above the origin, and it turns with the place: `rotation.y` is the
+  `rotationY` of `toThree({ x: 0, y: 0 }, place)`. When all your places are at 0, 0, 0, the designer has not set them. `layout()` throws a `BackendError` when it cannot be read, and the next call tries again.
 - **Other rooms** come from `save.peek(key)`, whose `items` have a `placement` too: convert those with the frame of *their* place. Draw them
   after `await save.whenPrefetched()` (with `places: 'neighbors'`) and again after each arrival: `change` is not told when reading ahead ends.
 
@@ -561,7 +572,7 @@ to the player: `save.move(item, spot)`. Nearly all of these have `canMove`, also
 - The result of `move` and `unplace` has no `changes`: read the new `placement` from `save`.
 - **A `drop` is not safe to make again** after a lost answer (`unconfirmed`): two things could lie there. `move` and `unplace` are, as they say how it
   should be. In rare cases one that was held up in the network arrives late and undoes a later one; the page shows that when the save is next read.
-- Keep meshes by `id`, and remove those that are not listed any more. The id of something that is gone can come back for another thing.
+- Keep meshes by `id`, and remove those that are not listed any more or have no `placement` now, as after `unplace`. The id of something that is gone can come back for another thing.
 - Make no call per frame: move the mesh while the player drags it, and call `move` once when it is let go.
 - In a 2D game `move`, `unplace` and a `drop` with `at` throw `precondition`, and `layout()` is empty. `placement` is there as well, in pixels of the
   scene, with `z` 0.
