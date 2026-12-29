@@ -108,6 +108,8 @@ export interface GameContract {
   readonly gameId: number;
   readonly name: string;
   readonly mode: 'realTime' | 'turnBased';
+  /** Set for a 3D game: positions are in metres, z up. Where its places are is not in here; `save.layout()` reads it. */
+  readonly is3d?: true;
   readonly contractHash: string;
   readonly resources: { readonly [key: string]: ContractResource };
   /** Numbers on the player's character, such as health, and, marked `itemOnly`, those that only items and foes have. */

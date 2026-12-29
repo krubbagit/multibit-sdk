@@ -28,6 +28,15 @@ describe('generateContract', () => {
     await expect(renderTypeScript(generateContract(game579Raw, game579Scenes))).toMatchFileSnapshot('./game-579.contract.ts');
   });
 
+  it('says that a game is 3D, and nothing of a 2D one: that contract and its hash stay as they were', () => {
+    const flat = generateContract(game579Raw, game579Scenes);
+    for (const is3d of [false, null]) expect(generateContract({ ...(game579Raw as object), is3d }, game579Scenes)).toStrictEqual(flat);
+    expect(flat).not.toHaveProperty('is3d');
+    const solid = generateContract({ ...(game579Raw as object), is3d: true }, game579Scenes);
+    expect(solid).toStrictEqual({ ...flat, is3d: true, contractHash: expect.not.stringMatching(flat.contractHash) });
+    expect(renderTypeScript(solid)).toContain('"is3d": true');
+  });
+
   it('does not depend on the order of rows in the response', () => {
     const shuffled = copy(game579Raw);
     shuffled.resources.reverse();

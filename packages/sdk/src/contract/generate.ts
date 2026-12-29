@@ -258,6 +258,7 @@ export function generateContract(raw: unknown, scenes: readonly unknown[] = []):
     gameId: config.gameConfigId,
     name: config.name,
     mode: config.isTurnBased ? ('turnBased' as const) : ('realTime' as const),
+    ...(config.is3d ? { is3d: true as const } : {}), // no key in 2D, so those contracts keep their hash
     resources,
     stats,
     slots,

@@ -37,6 +37,12 @@ it('the name of a slot is checked', () => {
   slotOf(contract, 'tank');
 });
 
+it('a contract of a 3D game fits, as does one made before there were any', () => {
+  const solid = { ...contract, is3d: true } as const;
+  expect(createClient({ contract: solid }).contract.is3d).toBe(true);
+  expect(createClient({ contract }).contract).not.toHaveProperty('is3d');
+});
+
 it('createClient keeps the literal keys of a generated contract', () => {
   const client = createClient({ contract });
   const key: ActionKey = 'tree.harvest';
