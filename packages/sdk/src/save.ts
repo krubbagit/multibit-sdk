@@ -205,12 +205,15 @@ export interface SaveChange {
   readonly renamed?: ReadonlyMap<string, string>;
 }
 
-/** Only with `optimistic`: a call that was accepted, and shown, and then did not happen. */
+/** Only with `optimistic`: a call that was accepted and then did not happen. */
 export interface Rollback {
   readonly call: 'run' | 'pickUp' | 'drop' | 'put' | 'take';
   /** The action key or the item id the call was given. */
   readonly subject: string;
-  /** As in the result; for a call that threw, `code` is that of the error, or its `kind`. */
+  /**
+   * As in the result; for a call that threw, `code` is that of the error, or its `kind`. With `unconfirmed` an answer was
+   * lost and it is not known whether the call happened, so do not repeat it without asking the player.
+   */
   readonly reason: Reason;
 }
 
@@ -333,8 +336,9 @@ export class Save<C extends GameContract> {
    */
   on(event: 'change', listener: (change: SaveChange) => void): () => void;
   /**
-   * Calls the listener once for each call that was accepted and then did not happen. `save` has been read again and does
-   * not show it any more; a `change` listener is told right after. Only with `optimistic`.
+   * Calls the listener once for each call that was accepted and then did not happen, or may not have: `unconfirmed`. `save`
+   * has been read again, if it could be, and does not show it any more. When that changes what it shows, a `change` listener
+   * is told right after. Only with `optimistic`.
    */
   on(event: 'rollback', listener: (undone: Rollback) => void): () => void;
   on(event: string, listener: (news: any) => void): () => void {

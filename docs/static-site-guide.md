@@ -142,6 +142,8 @@ A refusal is a normal result: `status: 'failed'` and a `reason` with a `code` an
 | `target_missing` | The thing the action runs on is not at this place or in the bag | |
 | `in_progress` | The same action on the same thing is still being sent | "Already in progress." |
 | `not_sent`, `queue_full` | Only with `optimistic`: a call before it did not get through; 50 calls wait already | |
+| `unconfirmed` | Only with `optimistic`: an answer was lost, and it is not known whether the call happened. Do not send it again by yourself | "The connection was lost, so it is not known whether this happened." |
+| `place_changed` | A `drop` or a build made during a trip: the player is somewhere else by its turn. Nothing is sent | "You are somewhere else now." |
 | `quantity_out_of_range` | `quantity` is more than the target holds | "Only 1 at a time here." |
 | `nothing_done` | The server did nothing: the page's numbers were out of date (the player spent the money in another tab). The save is read again before the next call; call `save.catchUp()` to show the true numbers at once | "Produced 0 of 1 — not enough inputs." |
 | `rejected`, or a code from the server | The server refused the start | the server's words |

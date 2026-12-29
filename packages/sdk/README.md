@@ -160,7 +160,9 @@ The SDK sends one call at a time and in the order you made them: `run`, `travel`
 `await` one call before you make the next, and counts are right however slow an answer is. What to know:
 
 - **A call is checked twice:** when you make it, and again at its turn. One that no longer works by then is `failed` with
-  the usual `reason`, and nothing is sent: a `pickUp` made during a trip is `target_missing` after the arrival.
+  the usual `reason`, and nothing is sent: a `pickUp` made during a trip is `target_missing` after the arrival. A `drop` made
+  during a trip is `place_changed`, so that nothing is left at a place the player did not mean. So is a `Build`, and an action
+  without a `target` that needs or gives something `at: 'place'`.
 - **It is checked against what `save` shows now**, not against what a call that still waits will bring. To use something that is
   still being picked up, `await` the `pickUp` first, or use [`optimistic`](#showing-results-at-once).
 - `run` acts on the thing it would have used when you made the call. If that is gone by its turn, it takes no other. The
@@ -169,8 +171,8 @@ The SDK sends one call at a time and in the order you made them: `run`, `travel`
 - `foeTurn` waits for its turn too, so it sees a fight that a call before it starts.
 - `collect` answers at its turn, also when it has nothing to do yet.
 - A call that fails does not stop those behind it. Each one can throw, so catch the error of every call you do not `await`.
-- A request that gets no answer within 30 seconds is given up as `unreachable`. Signing in, reading the game's rules
-  and starting a new save have no limit.
+- A request that gets no answer within 30 seconds is given up as `unreachable`, also one that reads ahead. Signing in, reading
+  the game's rules, finding the most recent save, and starting or resetting a save have no limit.
 - When another save is opened, the calls that still wait throw `precondition`. Of two saves opened at the same time the
   one asked for last is opened; the other call throws `precondition`.
 
@@ -212,12 +214,21 @@ fights and where a trip leads. They come with the answer, so to use what an acti
 
 **When a call did not happen**, `rollback` is told once, with the `call`, its `subject` (the action key or item id you gave) and
 the `reason`. The save has been read again by then, when the server could be reached, and does not show the thing any more.
-`change` follows right after, before the browser draws. A call that depended on the one that failed, such as the `put` of
+When that changes what `save` shows, `change` follows right after, before the browser draws. A refused action that showed nothing
+early has a `rollback` and no `change`. A call that depended on the one that failed, such as the `put` of
 something that was not picked up, is taken back in the same step with a `rollback` of its own; its promise settles at its turn.
-A call that is refused on the spot was never shown: its result is `failed` and there is no `rollback`.
+A call that is refused on the spot was never shown: its result is `failed` and there is no `rollback`. The same goes for one that
+could only be checked after the save was read again, and was never shown.
+
+Two codes of a `rollback` to know:
+
+- `place_changed`: the player is somewhere else by the turn of the call, so the thing you dropped is back in the bag.
+- `unconfirmed`: an answer was lost, and **it is not known whether the call happened**. Show the message and let the player look.
+  Never send the call again by yourself: it could happen twice. The promise is `failed` with this code, or throws an error that has it
+  as its `code`.
 
 **When the connection is bad**, a `run` or a move is sent again after 1, 2, 4, 8 and 16 seconds, also when the save is busy. Nothing
-can happen twice. When the last attempt fails too, or the player is signed out, that call throws, and those that wait are `failed` with
+can happen twice by that. When the last attempt fails too, or the player is signed out, that call throws, and those that wait are `failed` with
 `not_sent`. Those that give a list (`endTurn`, `foeTurn`, `catchUp`) throw `unreachable` instead. `collect`, `endTurn`, `foeTurn`
 and `catchUp` themselves are not sent again.
 
@@ -374,7 +385,7 @@ A refusal (not enough gold, on cooldown, server says no) is a normal result: `st
 
 | `kind` | Meaning |
 |---|---|
-| `unreachable` | No answer, half an answer, or none within 30 seconds. The save is read again before its next use, so trying again is safe. |
+| `unreachable` | No answer, half an answer, or none within 30 seconds. The save is read again before its next use, so trying again is safe, but not when `code` is `unconfirmed` (only with `optimistic`): then it may have happened. |
 | `auth` | Not signed in. Call `players.guest()`, or ask a player with an email to sign in again. |
 | `rejected` | The server refused something other than an action, such as opening a save. With `optimistic` also a save that stayed busy (`code: 'SaveBusy'`). |
 | `not-found` | No such game or save. |
