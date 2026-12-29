@@ -5,7 +5,7 @@ import type { Reason } from './save';
 
 /** A call that may go ahead: what to send, and what to make of the answer. */
 export interface Step<R, A = unknown> {
-  /** The state (that of the command) as it is expected to be after the call, to show before it is answered. Pure. */
+  /** The state (that of the command) as it is expected to be after the call, or itself when that is not known. Pure. */
   predict?(at: any): any;
   send(): Promise<A>;
   apply(answer: A): R | Promise<R>;
@@ -72,10 +72,11 @@ export class CommandQueue<S> {
       if ('code' in step) {
         // What was shown and is not any more has to be told now, not at its turn. Then it must not happen later either.
         if (entry.isShown) this.refuse(entry, step);
-      } else if (step.predict) {
-        at = step.predict(at);
-        entry.isShown = true;
+        continue;
       }
+      const next: S = step.predict?.(at) ?? at;
+      if (next !== at) entry.isShown = true;
+      at = next;
     }
     return at;
   }

@@ -6,7 +6,7 @@ import type { GameConfig, GameState, Guid, Inventory, InventoryChange, Process, 
 import { BackendError } from './errors';
 import { Places, type PlaceLoading } from './places';
 import type { GameBackend } from './port';
-import { predictTransfer } from './predict';
+import { predictRun, predictTransfer } from './predict';
 import { CommandQueue, type Command, type Step } from './queue';
 import { affordableExecutions } from './rules/affordability';
 import { spaceUsed } from './rules/capacity';
@@ -174,6 +174,8 @@ export interface RunningProcess<C extends GameContract> {
   readonly due: boolean;
   /** The game wants the player to tap to collect. When false, collect it as soon as it is due. */
   readonly needsCollect: boolean;
+  /** Only with `optimistic`: the server has not answered the start yet. The timer can jump a little when it does. */
+  readonly pending?: true;
 }
 
 export interface AvailableAction<C extends GameContract> {
@@ -494,8 +496,9 @@ export class Save<C extends GameContract> {
       // to be out of date, the choice waits for the re-read.
       const target = this.stale ? options.target : here;
       const guid = newGuid();
+      const now = this.backend.clock.now();
       return this.submit(
-        at => this.planRun(workflow, this.real(target), quantity, at, guid),
+        at => this.planRun(workflow, this.real(target), quantity, at, guid, now),
         // Ahead of the answers the moves check themselves against each other, so only the same action is refused.
         () => (this.optimistic ? `${workflow.workflowGuid} ${this.real(here)}` : (here ?? workflow.workflowGuid)),
         ['run', action],
@@ -517,7 +520,8 @@ export class Save<C extends GameContract> {
   collect(processId: string): Promise<ActionResult<C>> {
     const running = this.collecting.get(processId);
     if (running) return running;
-    const call = this.submit(() => ({ send: () => this.collectOnce(processId), apply: (result: ActionResult<C>) => result })).finally(() => this.collecting.delete(processId));
+    const wasPending = this.store.shown.processes.some(p => p.pending && p.processGuid === processId);
+    const call = this.submit(() => ({ send: () => this.collectOnce(processId, wasPending), apply: (result: ActionResult<C>) => result })).finally(() => this.collecting.delete(processId));
     this.collecting.set(processId, call);
     return call;
   }
@@ -679,7 +683,7 @@ export class Save<C extends GameContract> {
       unsure ||= isLost(error);
       if (look) {
         await this.readAgain();
-        const found = unsure && happened();
+        const found = unsure && result?.reason?.code !== 'nothing_done' && happened();
         if (found) return found;
       }
       if (result) return result;
@@ -689,16 +693,16 @@ export class Save<C extends GameContract> {
 
   /** Waits before the next attempt, or throws when there is none. Then what waits behind it will not get through either. */
   private async pause(e: unknown, n: number): Promise<void> {
-    const isPast = !this.optimistic || n === MAX_REPEATS || !isPassing(e);
-    if (isPast) {
-      if (this.optimistic && (isPassing(e) || (e as BackendError).kind === 'auth')) this.queue.giveUp();
+    if (!this.optimistic) throw e;
+    if (n === MAX_REPEATS || !isPassing(e)) {
+      if (isPassing(e) || (e as BackendError).kind === 'auth') this.queue.giveUp();
       throw e;
     }
     await new Promise(resolve => setTimeout(resolve, RETRY_MS * 2 ** n));
     this.assertOpen();
   }
 
-  private planRun(workflow: WorkflowDef, target: Guid | undefined, quantity: number, at: Snapshot, guid: Guid): Sending<C> | Reason {
+  private planRun(workflow: WorkflowDef, target: Guid | undefined, quantity: number, at: Snapshot, guid: Guid, startMs: number): Sending<C> | Reason {
     const check = this.check(workflow, target, at);
     if ('code' in check) return check;
     // The request is clamped to what the target row holds. Say so instead of quietly running fewer.
@@ -722,6 +726,7 @@ export class Save<C extends GameContract> {
         const process = processes.find(p => p.processGuid === guid);
         return process && this.result(process, request.quantity, this.movedFrom(at.locationInvGuid));
       },
+      shown => predictRun(shown, workflow, request, this.store.index, startMs),
     );
   }
 
@@ -878,9 +883,10 @@ export class Save<C extends GameContract> {
     return at.rows(i => ofLevel(i) && !inChest(i) && !i.inShop && !over(i)).sort((a, b) => rank(a) - rank(b));
   }
 
-  private async collectOnce(processId: Guid): Promise<ActionResult<C>> {
+  private async collectOnce(processId: Guid, wasPending: boolean): Promise<ActionResult<C>> {
     const { index, confirmed } = this.store;
     const process = confirmed.processes.find(p => p.processGuid === processId);
+    if (!process && wasPending) return failed({ code: 'target_missing', message: 'It did not start.' });
     if (!process) throw new BackendError('precondition', `Unknown process ${processId}.`);
     if (!this.describe(process, confirmed).due) return this.result({ ...process, changes: [] }, process.quantity);
 
@@ -1037,6 +1043,7 @@ export class Save<C extends GameContract> {
       remaining,
       due: progress >= 1 && (retry === undefined || now >= retry.atMs),
       needsCollect: p.status === EntityStatus.Completed || requiresUnpack(p, index),
+      ...(p.pending ? { pending: true as const } : {}),
     };
   }
 

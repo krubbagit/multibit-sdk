@@ -1,10 +1,17 @@
 // What a call is expected to do, to show before the server has answered. Pure functions on a snapshot; what they make is
 // marked `pending` and never becomes part of what is confirmed.
 
-import { EntityStatus } from './domain';
+import { EntityStatus, ResourceType, SpecType, WhichInventory, WorkflowType } from './domain';
+import type { Guid, Inventory, Process, StartProcessRequest, WorkflowDef } from './domain';
 import type { ConfigIndex } from './rules/config-index';
+import { specParentInvGuid } from './rules/requirements';
 import type { Snapshot } from './state/store';
 import type { ReadyTransfer } from './transfers';
+
+function take(from: Map<Guid, Inventory>, row: Inventory, quantity: number): void {
+  if (row.quantity > quantity) from.set(row.inventoryGuid, { ...row, quantity: row.quantity - quantity, pending: true });
+  else from.delete(row.inventoryGuid);
+}
 
 /**
  * A move, as the engine does it (its TransferInventoryAsync): a unique thing changes its holder, a stack goes onto the one
@@ -26,8 +33,45 @@ export function predictTransfer(at: Snapshot, { row, request }: ReadyTransfer, i
         !i.inShop,
     ) ?? { ...row, inventoryGuid, parentInvGuid, quantity: 0 };
     byGuid.set(onto.inventoryGuid, { ...onto, quantity: onto.quantity + quantity, pending });
-    if (row.quantity > quantity) byGuid.set(row.inventoryGuid, { ...row, quantity: row.quantity - quantity, pending });
-    else byGuid.delete(row.inventoryGuid);
+    take(byGuid, row, quantity);
   }
   return at.with({ byGuid });
+}
+
+/**
+ * The inputs of a craft, as the engine takes them (its WorkflowSpecHandler.ProcessInputs): of each, the smallest stack
+ * first. Undefined when that is nothing, or not certain: the server may look elsewhere for it than this SDK does.
+ */
+function withoutInputs(at: Snapshot, { specs }: WorkflowDef, runs: number, index: ConfigIndex): Map<Guid, Inventory> | undefined {
+  const byGuid = new Map(at.byGuid);
+  let isAny = false;
+  for (const spec of specs) {
+    if (spec.specType !== SpecType.InputResource || !spec.isConsumed || ['<', '<='].includes((spec.tagOperator ?? '').trim())) continue;
+    const { quantity, whichInv, resourceLevelId } = spec;
+    let left = quantity * runs;
+    if (whichInv > WhichInventory.Location || !(left > 0) || index.level(resourceLevelId ?? -1)?.rscType === ResourceType.Harvestable) return undefined;
+    const parent = specParentInvGuid(spec, index, at);
+    const stacks = [...byGuid.values()]
+      .filter(i => i.parentInvGuid === parent && i.resourceLevelId === resourceLevelId && !i.inShop && i.quantity > 0)
+      .sort((a, b) => a.quantity - b.quantity);
+    for (const row of stacks) {
+      if (left > 0) take(byGuid, row, left);
+      left -= row.quantity;
+    }
+    if (left > 0) return undefined;
+    isAny = true;
+  }
+  return isAny ? byGuid : undefined;
+}
+
+/**
+ * A start: its timer in a real-time game, and what a craft uses up. Never what it gives or changes: that depends on
+ * chance, buffs and what else it sets off. Gives `at` itself when there is nothing to show.
+ */
+export function predictRun(at: Snapshot, workflow: WorkflowDef, request: StartProcessRequest, index: ConfigIndex, startMs: number): Snapshot {
+  const byGuid = workflow.workflowType === WorkflowType.Craft ? withoutInputs(at, workflow, request.quantity, index) : undefined;
+  const isTimed = workflow.durationSecs > 0 && !workflow.autoExec && !at.isTurnBased;
+  if (!byGuid && !isTimed) return at;
+  const timer = { ...request, status: EntityStatus.Active, completedSeconds: 0, createdOnMs: startMs, changes: [], modifiedProcesses: [], pending: true };
+  return at.with({ ...(byGuid && { byGuid }), ...(isTimed && { processes: [...at.processes, timer as unknown as Process] }) });
 }

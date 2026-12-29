@@ -680,6 +680,18 @@ describe('optimistic: a call that does not get through', () => {
     });
   });
 
+  it('a repeat that the server took and did nothing for has not happened, although its process is there', async () => {
+    const { save, sent, processes, codes } = await open();
+    const call = save.run('wood.buy');
+    sent[0].fail(offline());
+    await wait(1000);
+    const { processGuid, workflowGuid } = sent[0].req;
+    processes.push(proc({ processGuid, workflowGuid, quantity: 0 }));
+    sent[1].answer({ quantity: 0, workflowGuid });
+    expect(await code(call)).toBe('nothing_done');
+    expect(codes()).toHaveLength(1);
+  });
+
   it('a save that cannot be read before a call is asked for again, and given up like a call', async () => {
     const { save, sent, backend, codes } = await open([axe(LOC), lumber('floor', LOC, 1)]);
     const load = backend.handlers.loadGame;
@@ -718,5 +730,75 @@ describe('optimistic: a call that does not get through', () => {
     expect(await kindOf(save.catchUp())).toBe('unreachable');
     await wait(60_000);
     expect(backend.calls.filter(c => c === 'catchUp')).toHaveLength(1);
+  });
+});
+
+describe('optimistic: what takes time', () => {
+  /** `sawmill.produce` as a craft of 10 seconds, from 2 of the wood that lies here. */
+  const craft = (config: GameConfig): void =>
+    void Object.assign(findWorkflow(config, L579.sawmill, WorkflowType.Produce), { workflowType: WorkflowType.Craft, durationSecs: 10 });
+  const mill = inv({ inventoryGuid: 'mill', resourceLevelId: L579.sawmill, rscType: ResourceType.Factory, parentInvGuid: LOC });
+  const wood = inv({ inventoryGuid: 'more-wood', resourceLevelId: L579.wood, parentInvGuid: LOC, quantity: 2 });
+  const start = async (...extra: Inventory[]) => {
+    const s = await open([mill, wood, ...extra], { config: craft });
+    /** The server started it. */
+    const started = (i: number, createdOnMs: number): void => s.sent[i].answer({ status: EntityStatus.Active, workflowGuid: s.sent[i].req.workflowGuid, targetInvGuid: 'mill', createdOnMs });
+    return { ...s, started, call: s.save.run('sawmill.produce') };
+  };
+
+  it('the timer runs from the call, and then by the start the server gave', async () => {
+    const { save, backend, started, call } = await start();
+    expect(save.processes).toMatchObject([{ action: 'sawmill.produce', remaining: 10, due: false, pending: true }]);
+    expect(where(save, 'wood').floor).toEqual(['more-wood:1?']); // one of the two stacks is used up
+    backend.clockMs = T0 + 300;
+    started(0, T0 + 200);
+    const result = await call;
+    expect(result).toMatchObject({ status: 'active', processId: save.processes[0].id });
+    backend.clockMs = T0 + 10_100;
+    expect(save.processes).toMatchObject([{ remaining: 1, due: false }]);
+    expect(save.processes[0].pending).toBeUndefined();
+    expect(save.processes).toHaveLength(1);
+  });
+
+  it('collect at the end of a timer that is not confirmed waits for its start', async () => {
+    const { save, backend, sent, started, call } = await start();
+    backend.handlers.advanceProcess = async id => proc({ processGuid: id });
+    backend.clockMs = T0 + 10_000;
+    const [{ id, due }] = save.processes;
+    expect(due).toBe(true);
+    const collected = [save.collect(id), save.collect(id)];
+    await settle();
+    expect(backend.calls).toEqual(['startProcess']);
+    started(0, T0);
+    expect((await call).status).toBe('active');
+    expect((await Promise.all(collected)).map(r => r.status)).toEqual(['awarded', 'awarded']);
+    expect(backend.calls).toEqual(['startProcess', 'advanceProcess']);
+    expect([sent.length, save.processes]).toEqual([1, []]);
+  });
+
+  it('when the start is refused the timer and the inputs are taken back, and the collect is failed', async () => {
+    const { save, backend, sent, call, codes } = await start();
+    backend.clockMs = T0 + 10_000;
+    const collected = save.collect(save.processes[0].id);
+    sent[0].fail(no('rejected', 'cooldown'));
+    expect(await code(call)).toBe('cooldown');
+    expect(await code(collected)).toBe('target_missing');
+    expect([save.processes, where(save, 'wood').floor.length, codes()]).toEqual([[], 2, [['run', 'sawmill.produce', 'cooldown']]]);
+    expect(backend.calls).not.toContain('advanceProcess');
+    expect(await kindOf(save.collect('nope'))).toBe('precondition');
+  });
+
+  it('material for one craft: the second is refused at the call', async () => {
+    const second = { ...mill, inventoryGuid: 'second' };
+    const { save, sent, undone } = await start(second);
+    expect(await code(save.run('sawmill.produce', { target: 'second' }))).toBe('missing_requirement');
+    await settle();
+    expect([sent.length, undone]).toEqual([1, []]);
+  });
+
+  it('without the option neither the timer nor the inputs are shown early', async () => {
+    const { save, sent } = await open([mill, wood], { config: craft, optimistic: false });
+    void save.run('sawmill.produce');
+    expect([sent.length, save.processes, where(save, 'wood').floor.length]).toEqual([1, [], 2]);
   });
 });
