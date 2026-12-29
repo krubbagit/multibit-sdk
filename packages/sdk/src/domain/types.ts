@@ -230,8 +230,9 @@ export interface Inventory {
   assignedToProcessGuid?: Guid;
   name?: string;
   imgPath?: string;
-  x: number;
-  y: number;
+  /** Null on both axes when the row has no position. */
+  x: number | null;
+  y: number | null;
   ord: number;
   status: EntityStatus;
   /** A shop stack: for sale, not the player's to spend or see in the location list. */

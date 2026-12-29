@@ -212,6 +212,35 @@ describe('the first minute of a front end', () => {
     expect(save.inventory.list('place').map(i => i.id)).toEqual(['dream']);
   });
 
+  it("an engine that writes null where it wrote -1 is no 'change'", async () => {
+    let none: number | null = -1;
+    const save1 = () => {
+      const w = wireSave(1);
+      return { ...w, inventory: w.inventory.map(i => ({ ...i, x: none, y: none })) };
+    };
+    const s = server({
+      'POST /GameState': () => data(save1()),
+      'GET /GameState/1': () => data(save1()),
+      'POST /Processes': () => jsonResponse(400, { message: 'No.' }),
+      'GET /Processes/updateProcesses': () => {
+        const gold = save1().inventory.find(i => i.inventoryGuid === 'gold');
+        return data([{ processGuid: 'p', status: 9, affectedInventory: [{ ...gold, qtyChg: 0 }] }]);
+      },
+    });
+    const client = createClient({ contract, baseUrl: BASE, storage: memoryStorage(), fetch: s.impl, optimistic: true });
+    await client.players.guest();
+    const save = await client.saves.latestOrNew();
+    let told = 0;
+    save.on('change', () => told++);
+    none = null;
+    await save.catchUp(); // the row in an answer
+    expect((await save.run('wood.buy')).status).toBe('failed'); // so the save is read again
+    await save.catchUp();
+    await new Promise(resolve => setTimeout(resolve));
+    expect(s.routes()).toContain('GET /GameState/1');
+    expect(told).toBe(0);
+  });
+
   it('a session the server no longer accepts is renewed once, for the same guest', async () => {
     const storage = memoryStorage();
     await connect(server(), storage).players.guest();

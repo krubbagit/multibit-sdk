@@ -434,6 +434,13 @@ describe('startProcess', () => {
     expect(body.affectedInventory).toEqual([{ ...axeRow, qtyChg: 0 }]);
   });
 
+  it('an input without a position is sent without x and y: a server can refuse null there', async () => {
+    const { backend, calls } = await makeLoaded(jsonResponse(200, { data: wireProc }));
+    const { x: _x, y: _y, ...unplaced } = axeRow;
+    await backend.startProcess({ ...req, inputs: [{ ...unplaced, x: null, y: null, tags: [...axeRow.tags] }] });
+    expect(JSON.parse(calls[0].body ?? '').affectedInventory).toStrictEqual([{ ...unplaced, qtyChg: 0 }]);
+  });
+
   it('an unmodified echo of a sent input (qtyChg 0, no parent) is dropped from the response changes', async () => {
     const echo = { inventoryGuid: 'axe', resourceLevelId: 43582, quantity: 0, qtyChg: 0, rscType: 3, rscId: 11, lvl: 1, x: 0, y: 0, ord: 0 };
     const modified = { ...axeRow, qtyChg: 0, quantity: 1, assignedToProcessGuid: 'proc-1' };
@@ -779,6 +786,13 @@ describe('endTurn', () => {
 });
 
 describe('inventoryForLocation', () => {
+  it('reads null, no keys, -1 and 0 alike as no position, and a decimal as it is', async () => {
+    const at = [{ x: null, y: null }, {}, { x: -1, y: -1 }, { x: 0, y: 0 }, { x: 7, y: -1 }, { x: 0, y: 7 }, { x: 7 }, { x: null, y: 7 }, { x: 12.5, y: 0.5 }];
+    const { backend } = make(jsonResponse(200, { data: at.map((xy, i) => ({ inventoryGuid: `i${i}`, resourceLevelId: 1, quantity: 1, ...xy })) }));
+    const rows = await backend.inventoryForLocation('loc');
+    expect(rows.map(r => [r.x, r.y])).toEqual([...Array(8).fill([null, null]), [12.5, 0.5]]);
+  });
+
   it('GETs Inventories/forLocation/{guid} and maps the rows', async () => {
     const rows = [
       { inventoryGuid: 'a', resourceLevelId: 1, quantity: 0, status: 2, inShop: false },

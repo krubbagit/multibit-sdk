@@ -71,6 +71,10 @@ export function mapGameConfig(raw: unknown): GameConfig {
   });
 }
 
+/** Where a row stands. Null, no key, -1 and 0 on either axis all mean that it has no position. */
+const position = ({ x, y }: Wire): { x: number | null; y: number | null } =>
+  num(x) > 0 && num(y) > 0 ? { x: num(x), y: num(y) } : { x: null, y: null };
+
 export function mapInventory(raw: unknown): Inventory {
   const w = requireWire(raw, 'inventory item');
   return compact({
@@ -84,8 +88,7 @@ export function mapInventory(raw: unknown): Inventory {
     assignedToProcessGuid: optStr(w.assignedToProcessGuid),
     name: optStr(w.name),
     imgPath: optStr(w.imgPath),
-    x: num(w.x),
-    y: num(w.y),
+    ...position(w),
     ord: num(w.ord),
     status: num(w.status, Status.Active) as EntityStatus,
     inShop: bool(w.inShop),
@@ -199,8 +202,8 @@ function toWireInput(row: Inventory): Wire {
     assignedToProcessGuid: row.assignedToProcessGuid,
     name: row.name,
     imgPath: row.imgPath,
-    x: row.x,
-    y: row.y,
+    x: row.x ?? undefined, // no position is no key: a server can refuse null here
+    y: row.y ?? undefined,
     ord: row.ord,
     status: row.status,
     inShop: row.inShop,
