@@ -409,6 +409,9 @@ export class Save<C extends GameContract> {
     for (const [key, action] of Object.entries(contract.actions)) {
       this.keyOfWorkflow.set(action.workflowGuid, key as ActionKey<C>);
     }
+    for (const { destNodeId, destNodeName } of config.resources.flatMap(r => r.levels.flatMap(l => l.workflows))) {
+      if (destNodeName) this.places.names.set(destNodeId as number, destNodeName);
+    }
     this.inventory = {
       count: resource => this.count(resource),
       list: (where = 'player') => this.list(where),
@@ -525,12 +528,11 @@ export class Save<C extends GameContract> {
       const { row = shown.row(guid), items = [] } = known.get(guid) ?? {};
       if (!row) continue;
       const key = this.keyOfLevel.get(row.resourceLevelId) as string as PlaceKey<C> | undefined;
-      const id = this.placeId(row);
-      if (!isWanted(id.id, key)) continue;
+      const its = this.idAndName(row);
+      if (!isWanted(its.id, key)) continue;
       return {
-        ...id,
+        ...its,
         key,
-        name: this.nameOf(row),
         from: 'save',
         ...(row.fullImgPath ? { imageUrl: row.fullImgPath } : {}),
         items: (guid === shown.locationInvGuid ? shown.items : (shown.left.get(guid) ?? items))
@@ -1279,11 +1281,13 @@ export class Save<C extends GameContract> {
 
   private placeOf(guid: Guid | undefined, at: Snapshot): Place<C> | undefined {
     const row = guid ? at.row(guid) : undefined;
-    return row && { ...this.placeId(row), key: this.keyOfLevel.get(row.resourceLevelId) as string as PlaceKey<C> | undefined, name: this.nameOf(row) };
+    return row && { ...this.idAndName(row), key: this.keyOfLevel.get(row.resourceLevelId) as string as PlaceKey<C> | undefined };
   }
 
-  private placeId({ inventoryGuid, nodeId = this.places.nodeOf(inventoryGuid) }: Inventory): { id?: string } {
-    return compact({ id: nodeId?.toString() });
+  /** Of a place. The name in its row can be that of the location: see `names`. */
+  private idAndName(row: Inventory): Pick<Place<C>, 'id' | 'name'> {
+    const { nodeId = this.places.nodeOf(row.inventoryGuid) } = row;
+    return compact({ id: nodeId?.toString(), name: this.places.names.get(nodeId as number) ?? this.nameOf(row) });
   }
 
   /**

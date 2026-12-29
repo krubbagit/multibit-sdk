@@ -28,7 +28,7 @@ const node = (locationNodeId: number, locationMapId: number, guid?: string, leve
 });
 
 /** Two places on one map with a way there and a way back; the server decides where each leads. */
-function world(places?: ClientOptions<GameContract>['places'], overrides: Routes = {}) {
+function world(places?: ClientOptions<GameContract>['places'], overrides: Routes = {}, optimistic = false) {
   const s = server({
     'GET /GameState/latestForGame/579': () => data(1),
     'GET /GameState/1': () => data(wireSave(1)),
@@ -56,7 +56,7 @@ function world(places?: ClientOptions<GameContract>['places'], overrides: Routes
     },
     ...overrides,
   });
-  const client = createClient({ contract, baseUrl: BASE, storage: memoryStorage(), fetch: s.impl, ...(places ? { places } : {}) });
+  const client = createClient({ contract, baseUrl: BASE, storage: memoryStorage(), fetch: s.impl, optimistic, ...(places ? { places } : {}) });
   const since = (): string[] => s.calls.splice(0).map(c => c.route);
   const open = async () => {
     await client.players.guest();
@@ -160,6 +160,31 @@ describe('lazy places (the default)', () => {
     expect(w.since()).toEqual([]);
     await save.travel('toOverlook.travel');
     expect(save.peek('startLocation')).toMatchObject({ from: 'save', items: [{ key: 'toOverlook' }] }); // not the player
+  });
+});
+
+describe.each([['lazy', false], ['lazy', true], ['neighbors', false], ['all', true]] as const)('a place with a name of its own (places: %s, optimistic: %s)', (places, optimistic) => {
+  it('has it at the first arrival too, though the answer to a trip has the name of its location', async () => {
+    const raw = structuredClone(game579Raw) as { resources: { resourceLevels: { workflows?: { destNodeId?: number; destNodeName?: string }[] }[] }[] };
+    for (const w of raw.resources.flatMap(r => r.resourceLevels.flatMap(l => l.workflows ?? []))) if (w.destNodeId === OVERLOOK_NODE) w.destNodeName = 'Lookout';
+    const [row, player] = [{ ...placeRow(OVERLOOK, OVERLOOK_LEVEL), nodeId: OVERLOOK_NODE }, { inventoryGuid: PLAYER, resourceLevelId: L579.frono, quantity: 1, parentInvGuid: OVERLOOK }];
+    let isThere = false;
+    const w = world(places, {
+      'GET /GameConfig/579': () => data(raw),
+      'GET /GameState/1': () => data(isThere ? { ...wireSave(1), inventory: [{ ...row, name: 'Lookout' }, player] } : wireSave(1)),
+      'GET /LocationNodes/forMap/7': () => data([node(START_NODE, 7, LOC, L579.startLocation), { ...node(OVERLOOK_NODE, 7), name: 'Lookout', invItem: { ...row, name: 'Lookout' } }]),
+      'POST /Processes': call => {
+        isThere = true;
+        return data({ ...JSON.parse(call.body ?? ''), status: 5, affectedInventory: [{ ...row, name: 'Overlook', qtyChg: 1 }, player] });
+      },
+    }, optimistic);
+    const save = await w.open();
+    await save.whenPrefetched();
+    const result = await save.travel('toOverlook.travel');
+    const place = { id: String(OVERLOOK_NODE), key: 'overlook', name: 'Lookout' };
+    expect([result.place, save.place, save.peek('overlook')?.name]).toEqual([place, place, 'Lookout']);
+    const again = await w.client.saves.load(1);
+    expect([again.place, again.peek('overlook')?.name]).toEqual([place, 'Lookout']);
   });
 });
 

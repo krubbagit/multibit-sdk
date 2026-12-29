@@ -66,6 +66,8 @@ export const look = { sc: 2, fx: true };
 
 export const awayFromZero = (n: number, digits: number): number => Number((Math.sign(n) * Number(`${Math.round(Number(`${Math.abs(n)}e${digits}`))}e-${digits}`)).toFixed(digits));
 
+const locationOf = (guid: string): string => (guid === OVERLOOK ? 'Overlook' : 'Start Location');
+
 /** What the server does with one request; nothing it was not asked for by this test file. */
 export class World {
   readonly rows: Map<string, Row>;
@@ -103,8 +105,9 @@ export class World {
   player = (): Row => ({ inventoryGuid: PLAYER, resourceLevelId: L579.frono, rscType: 7, quantity: 1, status: this.isBeaten ? 4 : 2, parentInvGuid: this.place, x: null, y: null });
   at = (guid: string): Row[] => [...this.rows.values()].filter(r => r.parentInvGuid === guid || this.rows.get(r.parentInvGuid)?.parentInvGuid === guid);
 
-  placeRow = (guid: string): Row => ({
-    inventoryGuid: guid, resourceLevelId: guid === OVERLOOK ? contract.resources.overlook.levels[0].id : L579.startLocation,
+  /** As a read gives it, with the name of the place. In an answer it has that of the location, which places can share. */
+  placeRow = (guid: string, name = layout.find(n => n.locationNodeId === NODES[guid])!.name): Row => ({
+    inventoryGuid: guid, name: name ?? locationOf(guid), resourceLevelId: guid === OVERLOOK ? contract.resources.overlook.levels[0].id : L579.startLocation,
     rscType: 13, quantity: this.visits[guid] ?? 0, nodeId: NODES[guid], x: null, y: null,
   });
   /** What a read of the save has of places: the row of the one the player is at, and not before the first visit. */
@@ -118,7 +121,7 @@ export class World {
     this.place = guid;
     this.isBeaten = false;
     this.visits[guid] = (this.visits[guid] ?? 0) + 1;
-    return [{ ...this.placeRow(guid), qtyChg: 1 }, this.player()];
+    return [{ ...this.placeRow(guid, locationOf(guid)), qtyChg: 1 }, this.player()];
   }
 
   /** One wood more that lies there. */
@@ -147,7 +150,7 @@ export class World {
     const to = Object.keys(NODES).find(guid => NODES[guid] === targetNodeId);
     if (playerInvGuid !== PLAYER) return 'not_the_player';
     if (!to) return 'place_not_found';
-    if (to === this.place && !this.isBeaten) return [{ ...this.placeRow(to), qtyChg: 0 }, { ...this.player(), qtyChg: 0 }];
+    if (to === this.place && !this.isBeaten) return [{ ...this.placeRow(to, locationOf(to)), qtyChg: 0 }, { ...this.player(), qtyChg: 0 }];
     if (locationInvGuid !== this.place) return 'not_at_place';
     if (to !== this.place && !CONNECTED.some(pair => pair.includes(to) && pair.includes(this.place))) return 'place_not_connected';
     this.entered.push([this.place, to]);

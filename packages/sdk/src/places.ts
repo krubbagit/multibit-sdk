@@ -57,6 +57,8 @@ export class Places {
   private readonly nodes = new Map<number, PlaceNode>();
   /** The map each place is on, by node id. */
   readonly mapOf = new Map<number, number>();
+  /** The name a place has of its own, by node id. An answer has that of the location there, which places can share. */
+  readonly names = new Map<number, string>();
   private maps: readonly number[] | undefined;
   private everything: Promise<readonly PlaceNode[]> | undefined;
   /** What `all` gave, once it did. */
@@ -229,6 +231,7 @@ export class Places {
     for (const node of nodes) {
       this.nodes.set(node.nodeId, node);
       this.mapOf.set(node.nodeId, map);
+      if (node.name) this.names.set(node.nodeId, node.name);
     }
     this.current.add(map);
     return nodes;

@@ -50,7 +50,7 @@ describe.each([false, true])('enterPlace (optimistic: %s)', optimistic => {
       gameStateId: 1, processGuid: expect.any(String), procType: 0, workflowType: 8, workflowGuid: '00000000-0000-0000-0000-000000000000', targetNodeId: NODES[LAB],
       targetInvGuid: '00000000-0000-0000-0000-000000000000', playerInvGuid: PLAYER, locationInvGuid: LOC, quantity: 1,
     }]);
-    expect(result).toEqual({ status: 'awarded', quantity: 1, processId: w.sent()[0].processGuid, changes: [], stats: [], finished: [], stories: [], place: { id: idOf(LAB), key: 'startLocation', name: 'Start Location' } });
+    expect(result).toEqual({ status: 'awarded', quantity: 1, processId: w.sent()[0].processGuid, changes: [], stats: [], finished: [], stories: [], place: { id: idOf(LAB), key: 'startLocation', name: LAB } });
     expect([w.place(), w.world.place, w.codes()]).toEqual([idOf(LAB), LAB, []]);
     expect(w.reads()).toEqual([`GET /Inventories/forLocation/${LAB}`, `GET /Stories/forLocation/${LAB}`, `GET /LocationStories/forLocation/${LAB}`]);
   });
@@ -159,6 +159,29 @@ describe.each([false, true])('enterPlace (optimistic: %s)', optimistic => {
     expect((await w.save.enterPlace('overlook')).place?.id).toBe(idOf(OVERLOOK));
   });
 
+  it.each([undefined, 'all'] as const)('a place has its own name, not that of the location it shares (places: %s)', async places => {
+    const w = await walkable([], { optimistic, places });
+    const read: string[] = [];
+    w.save.on('placeRead', p => read.push(p.name));
+    const names = (save = w.save): unknown[] => [save.place?.name, ...[LAB, CELLAR].map(guid => save.peek(w.entry(guid))?.name)];
+    for (const [guid, name = guid] of [[LAB], [LOC, 'Start Location'], [LAB], [CELLAR]]) {
+      const call = w.enter(guid);
+      if (optimistic) expect([w.place(), w.save.place?.name]).toEqual([idOf(guid), name]);
+      expect((await call).place).toEqual({ id: idOf(guid), key: 'startLocation', name });
+      expect(w.save.place?.name).toBe(name);
+      await w.save.whenPrefetched();
+      expect(w.save.place?.name).toBe(name);
+    }
+    expect(names()).toEqual([CELLAR, LAB, CELLAR]);
+    expect((await w.save.layout()).map(p => p.name)).toEqual(w.layout.map(p => p.name));
+    expect(read).toEqual(places ? ['Overlook', LAB, CELLAR] : []);
+    w.save['stale'] = true;
+    await w.save.catchUp();
+    expect(names()).toEqual([CELLAR, LAB, CELLAR]);
+    const again = await w.client.saves.load(1);
+    expect(again.place).toEqual({ id: idOf(CELLAR), key: 'startLocation', name: CELLAR });
+  });
+
   it('foes in a fight come along', async () => {
     const w = await walkable([ghoul(PLAYER)], { optimistic });
     const call = w.enter(LAB);
@@ -210,7 +233,7 @@ describe.each([false, true])('enterPlace (optimistic: %s)', optimistic => {
 describe.each([[true, true], [true, false], [false, true], [false, false]])('a defeat into a place that was never visited (3D: %s, optimistic: %s)', (is3d, optimistic) => {
   const readsOf = (guid: string): string[] => ['Inventories', 'Stories', 'LocationStories'].map(what => `GET /${what}/forLocation/${guid}`);
   const there = stone('there', 2, { parentInvGuid: CELLAR });
-  const cellar = { id: idOf(CELLAR), key: 'startLocation', name: 'Start Location' };
+  const cellar = { id: idOf(CELLAR), key: 'startLocation', name: CELLAR };
   const fight = async (options: Parameters<typeof open>[1] = {}) => {
     const w = await open([ghoul(PLAYER), there, axe(inBag)], { is3d, optimistic, ...options });
     await w.save.whenPrefetched();
