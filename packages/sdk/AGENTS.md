@@ -22,13 +22,13 @@ For AI coding agents. The README has the full example and the table of calls.
   See "Showing results at once" in the README.
 - A reason or error with code `unconfirmed` means nobody knows whether the call happened: its answer was lost, or it could not be sent, also without
   `optimistic`. Show its message and draw `save`, which is read again. Never repeat `run`, `travel`, `pickUp`, `drop`, `put`, `take`, `endTurn` or
-  `foeTurn` automatically: they could happen twice. `equip`, `unequip`, `move`, `unplace` and `catchUp` can be repeated, and `collect` while the process is in `save.processes`.
+  `foeTurn` automatically: they could happen twice. `enterPlace`, `equip`, `unequip`, `move`, `unplace` and `catchUp` can be repeated, and `collect` while the process is in `save.processes`.
 - While `save.processes` is not empty, draw every second. Collect a process with `due && !needsCollect` at once,
   and give the player a button when `due && needsCollect`.
-- To move the player, draw a button for each entry of `save.navs()` and call `save.travel(entry)`. Never make up a
+- To move the player, draw a button for each entry of `save.navs()` and call `save.travel(entry)`; for walking in 3D see below. Never make up a
   destination. When the result has `place`, draw the whole screen again: the place and its items are new.
 - Places load when the player arrives. Leave `places` in `createClient` at its default unless the user wants places read
-  ahead; then use `'neighbors'`, and `'all'` only for a small game. `save.peek(place)` can be undefined: handle that.
+  ahead; then use `'neighbors'`, in 3D `within(30)` of `@multibit/sdk/walk`, and `'all'` only for a small game. `save.peek(place)` can be undefined: handle that.
 - After an arrival, show `save.stories()` (names; there is no player for `doc`). Skip one with `once` that has been shown.
 - Without `optimistic`, disable buttons while a call is running. The same action twice at once is refused (`in_progress`), so for a stream of
   events keep a list and send one `save.run` at a time; `quantity` cannot batch them (it is capped by what the target holds).
@@ -52,10 +52,17 @@ For AI coding agents. The README has the full example and the table of calls.
   - Always give `save.drop` a spot: `{ at }`. Something at the place without a `placement` needs one: `save.move(item, at)` when it has `canMove`, or show it in a
     list. `canMove` does not mean that it should be drawn: a quest or a token can have it.
   - Make no call per frame. Move the mesh while the player drags it, and call `save.move` once at the end.
-  - The game does not know where the player stands, and only `save.travel` takes them to another place. Call it at the door; a spot in the new
-    room can be used after its answer.
+  - Walking: use `trackPlaces(layout, save.place)` of `@multibit/sdk/walk`; never test volumes by hand. Call `walk.step(feet)` in each frame and
+    `save.enterPlace(place)` only when it gives a place. Copy the loop of "Walking from place to place" in the README.
+  - In the loop: when `save.pending === 0` and `walk.place?.id !== save.place?.id`, put the player at `save.place` and call `walk.reset`. Not only in a listener.
+  - Once a second, not per frame: `save.saveClientData(...)` first, then `save.savePosition(fromThree(..., place))` when `walk.place` is `save.place`. After loading start at
+    `save.position ?? { x: 0, y: 0 }`. Write no `pagehide` or `visibilitychange` code: the SDK sends the last values.
+  - Draw rooms that were read ahead on `placeRead`, from `save.peek(place)` with the frame of that place.
+- For data of the page that must survive a reload (air, hints, settings) use `save.saveClientData(data)`, up to 16 KB of JSON, and check `save.clientData`
+  after loading. Not for what the player owns or has achieved: that belongs in the game. Never cut text with `slice` before saving it, as half an emoji is refused.
 - For a number the page counts down itself, such as air, follow "A countdown of your own" in the README.
 - The SDK sends one call at a time, in order, so a "take all" button can start every `take` at once. `await` a call only when the next one
   needs what it brings, and catch the errors of each. Show all of `changes`: a move can set off a reward.
-- Not available: the player's own position in 3D, entering a place without `travel`, travel by map, equipping companions, playing stories (you get names and raw documents), sounds, password or social sign-in. Do not fake them; tell the user.
+  `at: 'place'` is not always the current place. With `changesUnknown` it happened, but nobody knows what it brought: draw `save`.
+- Not available: travel by map, equipping companions, playing stories (you get names and raw documents), sounds, password or social sign-in. Do not fake them; tell the user.
 - Develop on `http://localhost:5173`. Other addresses are blocked by the API until the server allows them.
