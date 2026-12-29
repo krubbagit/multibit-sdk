@@ -181,6 +181,13 @@ export interface PlaceNode {
   nodeId: number;
   /** False when the game picks the location at random. */
   isFixed: boolean;
+  /** The location it always is. A random one has none. */
+  resourceId?: number;
+  name?: string;
+  /** Of a 3D game, in metres and degrees; 0 when not set. */
+  origin: { x: number; y: number; z: number };
+  yaw: number;
+  size?: { x: number; y: number; z: number };
   /** The place's own row in the open save. Absent while the player has never entered its map. */
   inventory?: Inventory;
 }
@@ -241,6 +248,8 @@ export interface Inventory {
   sc?: number;
   /** Mirrored. */
   fx?: boolean;
+  /** On the row of a place: which one it is. */
+  nodeId?: number;
   ord: number;
   status: EntityStatus;
   /** A shop stack: for sale, not the player's to spend or see in the location list. */

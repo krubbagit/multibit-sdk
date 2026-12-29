@@ -5,7 +5,7 @@ import { EntityStatus, ProcessType, ResourceType, SpecType, WorkflowType, classi
 import type { GameConfig, GameState, Guid, Inventory, InventoryChange, Process, ResourceTagDef, WorkflowDef } from './domain';
 import { NOT_CARRIED, canEquip, planEquip, planUnequip, predictSlot, slotsOf, wornIn, type ReadySlot } from './equipment';
 import { BackendError, type BackendErrorKind } from './errors';
-import { placementOf, type Placement } from './placement';
+import { placementOf, type Frame, type Placement } from './placement';
 import { Places, type PlaceLoading } from './places';
 import type { GameBackend } from './port';
 import { predictRun, predictTransfer } from './predict';
@@ -22,6 +22,7 @@ import { isLive } from './rules/view';
 import { buildStartRequest } from './start-request';
 import { SaveStore, collectChanges, looksSame, placeAfter, type Snapshot } from './state/store';
 import { isMovable, isUsableChest, planTransfer, transferRefusal, withoutOtherSide, type ReadyTransfer, type TransferOrder } from './transfers';
+import { compact } from './wire-util';
 
 /** Where an item is: carried by the player, lying at the current place, or on sale. */
 export type Where = 'player' | 'place' | 'shop';
@@ -136,9 +137,23 @@ export interface Reason {
 }
 
 export interface Place<C extends GameContract> {
+  /** Which place it is, also when two are the same location. Set for each place of `layout()`; elsewhere when the server told. */
+  readonly id?: string;
   /** Contract key, or undefined for a place newer than the contract. */
   readonly key: PlaceKey<C> | undefined;
   readonly name: string;
+}
+
+/**
+ * Where a place is in the world of a 3D game: `origin` in metres, `yaw` in degrees. Both are 0 when the designer did not
+ * set them. The positions in a place are relative to this; `@multibit/sdk/coords` works them out.
+ */
+export interface PlaceLayout<C extends GameContract> extends Place<C>, Frame {
+  readonly id: string;
+  /** Undefined also for a place that the game picks at random, until the save has it. */
+  readonly key: PlaceKey<C> | undefined;
+  /** A box around the origin in x and y, from the height of the origin up. Not set when the game gives none. */
+  readonly size?: { readonly x: number; readonly y: number; readonly z: number };
 }
 
 export interface Story<C extends GameContract> {
@@ -406,6 +421,28 @@ export class Save<C extends GameContract> {
   }
 
   /**
+   * All places of a 3D game, with where they are. The current one has the `id` of `save.place`. Empty for a 2D game. Read
+   * at the first call and kept while the save is open. Throws a `BackendError` when it cannot be read; the next call tries again.
+   */
+  async layout(): Promise<readonly PlaceLayout<C>[]> {
+    this.assertOpen();
+    if (!this.is3d) return [];
+    const nodes = await this.places.all(() => this.assertOpen());
+    const { index, shown } = this.store;
+    return nodes.map(({ nodeId, resourceId = -1, name, inventory, origin, yaw, size }) => {
+      const row = shown.items.find(i => i.nodeId === nodeId) ?? inventory;
+      return {
+        id: String(nodeId),
+        key: (row ? this.keyOfLevel.get(row.resourceLevelId) : this.keyOfResource.get(resourceId)) as string as PlaceKey<C> | undefined,
+        name: name || (row ? this.nameOf(row) : index.resource(resourceId)?.name) || '',
+        origin,
+        yaw,
+        ...compact({ size }),
+      };
+    });
+  }
+
+  /**
    * The foes the player is fighting now; empty when there is no fight. A fight starts with an `Attack` action, or by
    * itself on arrival. Then `run` one of the player's `CombatMove` actions and call `foeTurn()`, in turns.
    */
@@ -437,6 +474,7 @@ export class Save<C extends GameContract> {
     for (const [guid, { row = shown.row(guid), items }] of this.places.known) {
       if (!row || this.keyOfLevel.get(row.resourceLevelId) !== place) continue;
       return {
+        ...this.placeId(row),
         key: place,
         name: this.nameOf(row),
         from: 'save',
@@ -446,9 +484,10 @@ export class Save<C extends GameContract> {
           .map(i => ({ id: i.inventoryGuid, ...this.look(i), ...this.standing(i) })),
       };
     }
-    for (const scene of this.places.scenes.values()) {
+    for (const [id, scene] of this.places.scenes) {
       if (this.keyOfResource.get(scene.resourceId) !== place) continue;
       return {
+        id: String(id),
         key: place,
         name: scene.name,
         from: 'scene',
@@ -1049,7 +1088,11 @@ export class Save<C extends GameContract> {
 
   private placeOf(guid: Guid | undefined, at: Snapshot): Place<C> | undefined {
     const row = guid ? at.row(guid) : undefined;
-    return row && { key: this.keyOfLevel.get(row.resourceLevelId) as string as PlaceKey<C> | undefined, name: this.nameOf(row) };
+    return row && { ...this.placeId(row), key: this.keyOfLevel.get(row.resourceLevelId) as string as PlaceKey<C> | undefined, name: this.nameOf(row) };
+  }
+
+  private placeId({ inventoryGuid, nodeId = this.places.nodeOf(inventoryGuid) }: Inventory): { id?: string } {
+    return compact({ id: nodeId?.toString() });
   }
 
   /**
@@ -1493,8 +1536,7 @@ export class Save<C extends GameContract> {
   }
 
   private standing(i: Parameters<typeof placementOf>[0]): { placement?: Placement } {
-    const placement = placementOf(i, this.is3d);
-    return placement ? { placement } : {};
+    return compact({ placement: placementOf(i, this.is3d) });
   }
 
   private stat(stat: StatKey<C>): number {

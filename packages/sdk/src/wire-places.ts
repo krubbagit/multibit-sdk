@@ -23,13 +23,20 @@ export const readMapIds = async (http: RemoteHttp, gameId: number): Promise<numb
 
 /** The places on a map. With the token of an open save, each also has its row in that save, once there is one. */
 export const readNodes = async (http: RemoteHttp, mapId: number): Promise<PlaceNode[]> =>
-  (await readList(http, `/LocationNodes/forMap/${mapId}`)).map(n =>
-    compact({
+  (await readList(http, `/LocationNodes/forMap/${mapId}`)).map(n => {
+    const isFixed = n.nodeType === FIXED_LOCATION;
+    const size = { x: num(n.sizeX), y: num(n.sizeY), z: num(n.sizeZ) };
+    return compact({
       nodeId: num(n.locationNodeId),
-      isFixed: n.nodeType === FIXED_LOCATION,
+      isFixed,
+      resourceId: isFixed ? optNum(n.resourceId) : undefined,
+      name: optStr(n.name),
+      origin: { x: num(n.originX), y: num(n.originY), z: num(n.originZ) },
+      yaw: num(n.yaw),
+      size: size.x && size.y && size.z ? size : undefined,
       inventory: isWire(n.invItem) ? mapInventory(n.invItem) : undefined,
-    }),
-  );
+    });
+  });
 
 export const readStoryDocs = async (http: RemoteHttp, placeGuid: string): Promise<StoryDoc[]> =>
   (await readList(http, `/Stories/forLocation/${encodeURIComponent(placeGuid)}`)).map(s => ({

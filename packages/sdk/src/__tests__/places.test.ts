@@ -174,6 +174,7 @@ describe("places: 'neighbors'", () => {
       ...readsOf(OVERLOOK),
     ]);
     expect(save.peek('overlook')).toEqual({
+      id: '5342',
       key: 'overlook',
       name: 'Overlook',
       from: 'save',
@@ -217,6 +218,7 @@ describe("places: 'neighbors'", () => {
     expect(seen).toContain(`GET /LocationNodes/sceneSnapshot/579/${OVERLOOK_NODE}`);
     expect(seen).not.toContain(`GET /Inventories/forLocation/${OVERLOOK}`);
     expect(save.peek('overlook')).toEqual({
+      id: '5342',
       key: 'overlook',
       name: 'Overlook',
       from: 'scene',

@@ -96,6 +96,7 @@ export function mapInventory(raw: unknown): Inventory {
     name: optStr(w.name),
     imgPath: optStr(w.imgPath),
     ...mapPosition(w),
+    nodeId: optNum(w.nodeId),
     ord: num(w.ord),
     status: num(w.status, Status.Active) as EntityStatus,
     inShop: bool(w.inShop),

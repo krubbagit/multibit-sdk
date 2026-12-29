@@ -32,6 +32,7 @@ export class Places {
   private readonly nodes = new Map<number, PlaceNode>();
   private readonly mapOf = new Map<number, number>();
   private maps: readonly number[] | undefined;
+  private everything: Promise<readonly PlaceNode[]> | undefined;
   /** Maps whose places in `nodes` are up to date. */
   private readonly current = new Set<number>();
 
@@ -68,7 +69,7 @@ export class Places {
     if (this.mode === 'lazy') return;
     // The server makes the rows of a whole map when the player first enters it. So when this place had none before,
     // its neighbours have some now.
-    if (![...this.nodes.values()].some(n => n.inventory?.inventoryGuid === here)) {
+    if (this.nodeOf(here) === undefined) {
       for (const [id, node] of this.nodes) {
         if (node.inventory) continue;
         this.nodes.delete(id);
@@ -102,12 +103,36 @@ export class Places {
     }
   }
 
-  private async readMap(map: number): Promise<void> {
-    for (const node of await this.backend.nodesOfMap(map)) {
+  /**
+   * Every place of the game, read once. `check` throws when another save is open: the answers would be about that one.
+   * It gives what was read, not `nodes`: reading ahead takes places out of there to read them again.
+   */
+  all(check: () => void): Promise<readonly PlaceNode[]> {
+    const read = async (): Promise<readonly PlaceNode[]> => {
+      this.maps ??= await this.backend.mapsOfGame(this.gameId);
+      check();
+      return (await Promise.all(this.maps.map(map => this.readMap(map, check)))).flat();
+    };
+    return (this.everything ??= read().catch((e: unknown) => {
+      this.everything = undefined;
+      throw e;
+    }));
+  }
+
+  /** The place that a row is, when a read of its map told. */
+  nodeOf(guid: Guid): number | undefined {
+    return [...this.nodes.values()].find(n => n.inventory?.inventoryGuid === guid)?.nodeId;
+  }
+
+  private async readMap(map: number, check?: () => void): Promise<readonly PlaceNode[]> {
+    const nodes = await this.backend.nodesOfMap(map);
+    check?.();
+    for (const node of nodes) {
       this.nodes.set(node.nodeId, node);
       this.mapOf.set(node.nodeId, map);
     }
     this.current.add(map);
+    return nodes;
   }
 
   /** Never fails: a game is playable without its stories. A failed read is made again on the next visit. */

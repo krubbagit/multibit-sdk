@@ -6,6 +6,7 @@ import type { GameContract } from '../contract/types';
 import { L579, LOC, PLAYER } from '../rules/__tests__/helpers';
 import { memoryStorage } from '../storage';
 import { game579Raw, game579Scenes } from '../testing/config-fixtures';
+import { jsonResponse } from '../testing/fake-fetch';
 import { BASE, data, server, wireSave, type Routes } from '../testing/fake-server';
 
 const contract: GameContract = generateContract(game579Raw, game579Scenes);
@@ -257,5 +258,166 @@ describe('peek', () => {
       expect(items.map(i => i.placement)).toEqual(is3d ? [{ x: 0, y: -1.5, z: 0.5, yaw: 45, scale: 2, mirror: true }, at(3, 4)] : [undefined, undefined]);
       expect(items[0]).not.toHaveProperty('id');
     }
+  });
+});
+
+describe('layout()', () => {
+  const [RANDOM_NODE, TWIN_NODE] = [5343, 5344];
+  const LOCATION = 13;
+  const START_RESOURCE = contract.places.startLocation.resourceId;
+  const OVERLOOK_RESOURCE = contract.places.overlook.resourceId;
+  const placeRow = (inventoryGuid: string, resourceLevelId: number, nodeId?: number): Row => ({ inventoryGuid, resourceLevelId, rscType: LOCATION, quantity: 1, nodeId });
+  const start = { locationNodeId: START_NODE, nodeType: 2, resourceId: START_RESOURCE, name: 'Airlock' };
+  const overlook = { locationNodeId: OVERLOOK_NODE, nodeType: 2, resourceId: OVERLOOK_RESOURCE, originX: 10, originY: -20.5, originZ: 1.5, yaw: 90, sizeX: 8, sizeY: 6, sizeZ: 3 };
+  const NOWHERE = { origin: { x: 0, y: 0, z: 0 }, yaw: 0 };
+  const MAPS = 'GET /LocationMaps/forGame/579';
+  const NODES = 'GET /LocationNodes/forMap/7';
+
+  /** The save as it is loaded has these places; the first is where the player is. */
+  const onMap = (nodes: Row[], rows: Row[] = [placeRow(LOC, L579.startLocation, START_NODE)], more: Routes = {}): Routes => ({
+    [MAPS]: () => data([{ locationMapId: 7 }]),
+    [NODES]: () => data(nodes),
+    'GET /GameState/1': () => {
+      const { inventory, ...state } = wireSave(1);
+      return data({ ...state, inventory: [...inventory.filter(i => i.inventoryGuid !== LOC), ...rows] });
+    },
+    ...more,
+  });
+  const layoutReads = (routes: string[]): string[] => routes.filter(r => r.includes('/LocationMaps/') || r.includes('/LocationNodes/'));
+
+  it('gives every place of the game; what the designer did not set is 0, and no size', async () => {
+    const partly = { ...overlook, locationNodeId: TWIN_NODE, sizeZ: undefined, yaw: null };
+    const { save, s } = await open({ routes: onMap([start, overlook], undefined, {
+      [MAPS]: () => data([{ locationMapId: 7 }, { locationMapId: 8 }]),
+      'GET /LocationNodes/forMap/8': () => data([partly]),
+    }) });
+    expect(layoutReads(s.routes())).toEqual([]); // not before it is asked for
+    const origin = { x: 10, y: -20.5, z: 1.5 };
+    expect(await save.layout()).toStrictEqual([
+      { id: '5341', key: 'startLocation', name: 'Airlock', ...NOWHERE },
+      { id: '5342', key: 'overlook', name: 'Overlook', origin, yaw: 90, size: { x: 8, y: 6, z: 3 } },
+      { id: '5344', key: 'overlook', name: 'Overlook', origin, yaw: 0 },
+    ]);
+    expect(layoutReads(s.routes())).toEqual([MAPS, NODES, 'GET /LocationNodes/forMap/8']);
+  });
+
+  it('reads once for as long as the save is open, also for two calls at once', async () => {
+    const { save, s } = await open({ routes: onMap([start]) });
+    const both = await Promise.all([save.layout(), save.layout()]);
+    expect(both[0]).toEqual(both[1]);
+    await save.layout();
+    expect(layoutReads(s.routes())).toEqual([MAPS, NODES]);
+  });
+
+  it('throws when it cannot be read, and tries again at the next call', async () => {
+    let down = true;
+    const { save } = await open({ routes: onMap([start], undefined, { [NODES]: () => (down ? jsonResponse(500, {}) : data([start])) }) });
+    const calls = await Promise.allSettled([save.layout(), save.layout()]);
+    expect(calls.map(c => (c as PromiseRejectedResult).reason)).toMatchObject([{ kind: 'server' }, { kind: 'server' }]);
+    down = false;
+    expect(await save.layout()).toHaveLength(1);
+  });
+
+  it('is empty for a 2D game, without a request', async () => {
+    const { save, s } = await open({ is3d: false });
+    expect(await save.layout()).toEqual([]);
+    expect(layoutReads(s.routes())).toEqual([]);
+  });
+
+  it('gives nothing when another save was opened meanwhile: the answer is about that one', async () => {
+    let release: () => void = () => undefined;
+    const { save, client, s } = await open({
+      routes: onMap([start], undefined, { [NODES]: () => new Promise(resolve => (release = () => resolve(data([start])))) }),
+    });
+    const call = save.layout();
+    await vi.waitFor(() => expect(s.routes()).toContain(NODES));
+    await client.saves.new();
+    release();
+    await expect(call).rejects.toMatchObject({ kind: 'precondition' });
+    const sent = s.calls.length;
+    await expect(save.layout()).rejects.toMatchObject({ kind: 'precondition' });
+    expect(s.calls).toHaveLength(sent);
+  });
+
+  it('two places with one location: the current one is found by its id', async () => {
+    const twin = { ...overlook, locationNodeId: TWIN_NODE, originX: 99 };
+    const rows = [placeRow(LOC, OVERLOOK_LEVEL, TWIN_NODE), placeRow('other', OVERLOOK_LEVEL, OVERLOOK_NODE)];
+    const { save } = await open({ routes: onMap([overlook, twin], rows) });
+    const layout = await save.layout();
+    expect(layout.map(p => p.key)).toEqual(['overlook', 'overlook']);
+    expect(save.place).toEqual({ id: '5344', key: 'overlook', name: 'Overlook' });
+    expect(layout.find(p => p.id === save.place?.id)?.origin.x).toBe(99);
+  });
+
+  it('a place picked at random has the key of what the save has there, at each call', async () => {
+    const random = { locationNodeId: RANDOM_NODE, nodeType: 1, resourceId: null, originX: 5 };
+    let rows = [placeRow(LOC, L579.startLocation, START_NODE)];
+    const routes = onMap([start, random]);
+    const { save, s } = await open({
+      routes: {
+        ...routes,
+        'GET /GameState/1': call => onMap([], rows)['GET /GameState/1'](call),
+        'POST /Processes': () => jsonResponse(400, { message: 'No.' }),
+      },
+    });
+    expect((await save.layout())[1]).toStrictEqual({ id: '5343', key: undefined, name: '', ...NOWHERE, origin: { x: 5, y: 0, z: 0 } });
+    rows = [...rows, placeRow('random', OVERLOOK_LEVEL, RANDOM_NODE)];
+    await save.run('wood.buy'); // refused, so the next call reads the save again
+    await save.catchUp();
+    const before = layoutReads(s.routes()).length;
+    expect((await save.layout())[1]).toMatchObject({ id: '5343', key: 'overlook', name: 'Overlook' });
+    expect(layoutReads(s.routes())).toHaveLength(before);
+  });
+
+  it('a row that does not say its place is found by its own id, once the places are read', async () => {
+    const own = { ...start, invItem: placeRow(LOC, L579.startLocation) };
+    const { save } = await open({ routes: onMap([overlook, own], [placeRow(LOC, L579.startLocation)]) });
+    expect(save.place).toEqual({ key: 'startLocation', name: 'Start Location' });
+    const layout = await save.layout();
+    expect(save.place?.id).toBe('5341');
+    expect(layout.find(p => p.id === save.place?.id)?.key).toBe('startLocation');
+  });
+
+  it('loses no place when reading ahead forgets some', async () => {
+    const routes = onMap([start, overlook], undefined, {
+      'POST /Processes': call => data({
+        ...JSON.parse(call.body ?? ''),
+        status: 5,
+        affectedInventory: [placeRow(OVERLOOK, OVERLOOK_LEVEL, OVERLOOK_NODE), { inventoryGuid: PLAYER, resourceLevelId: L579.frono, quantity: 1, parentInvGuid: OVERLOOK }],
+      }),
+      [`GET /LocationNodes/sceneSnapshot/579/${OVERLOOK_NODE}`]: () => data(game579Scenes[0]),
+      ...Object.fromEntries(['Inventories', 'Stories', 'LocationStories'].map(what => [`GET /${what}/forLocation/${OVERLOOK}`, () => data([])])),
+      [`GET /LocationMaps/forGameNode/579/${OVERLOOK_NODE}`]: () => data({ locationMapId: 7 }),
+    });
+    const { save } = await open({ places: 'neighbors', routes, here: [thing('go', L579.toOverlook, { rscType: 24 })] });
+    expect(await save.layout()).toHaveLength(2);
+    await save.whenPrefetched();
+    expect(save.peek('overlook')).toMatchObject({ id: '5342', from: 'scene' });
+    await save.travel('toOverlook.travel'); // no way out from there, so nothing is read ahead again
+    await save.whenPrefetched();
+    expect((await save.layout()).map(p => p.id)).toEqual(['5341', '5342']);
+    expect(save.place?.id).toBe('5342');
+  });
+
+  it("saves `places: 'all'` the reads when it comes later", async () => {
+    let release: () => void = () => undefined;
+    let opened = false;
+    const routes = onMap([{ ...start, invItem: placeRow(LOC, L579.startLocation, START_NODE) }], undefined, {
+      [MAPS]: () => (opened ? data([{ locationMapId: 7 }]) : new Promise(resolve => (release = () => resolve(jsonResponse(500, {}))))),
+    });
+    const { save, s } = await open({ places: 'all', routes });
+    opened = true;
+    release(); // reading ahead fails this time
+    await save.whenPrefetched();
+    await save.layout();
+    const before = layoutReads(s.routes());
+    save.prefetch();
+    await save.whenPrefetched();
+    expect(layoutReads(s.routes())).toEqual(before);
+  });
+
+  it('peek() has the id of the place too', async () => {
+    const { save } = await open({ routes: onMap([start]) });
+    expect(save.peek('startLocation')).toMatchObject({ id: '5341', from: 'save' });
   });
 });

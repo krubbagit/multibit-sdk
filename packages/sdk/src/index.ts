@@ -2,7 +2,7 @@ export { createClient } from './client';
 export type { Client, ClientOptions, Saves } from './client';
 export { BackendError } from './errors';
 export type { BackendErrorKind } from './errors';
-export type { Placement, Spot } from './placement';
+export type { Frame, Placement, Spot } from './placement';
 export type { PlaceLoading } from './places';
 export type { Players } from './players';
 export type {
@@ -13,6 +13,7 @@ export type {
   Item,
   Nav,
   Place,
+  PlaceLayout,
   PlacePreview,
   PlaceStory,
   Reason,
