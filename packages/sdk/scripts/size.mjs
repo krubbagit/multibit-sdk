@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 
 const dist = new URL('../dist/', import.meta.url);
-const budgets = { 'index.js': 27_260, 'rules.js': 8_200, 'multibit.global.js': 24_640, 'coords.js': 450 };
+const budgets = { 'index.js': 27_260, 'rules.js': 8_200, 'multibit.global.js': 24_640, 'coords.js': 450, 'walk.js': 780 };
 
 function bundle(file, seen = new Set()) {
   if (seen.has(file)) return seen;
@@ -19,9 +19,10 @@ for (const [entry, budget] of Object.entries(budgets)) {
   console.log(`${entry}: ${bytes} bytes gzip (budget ${budget})`);
   over ||= bytes > budget;
 }
-// It is copied by itself, so it must not need another file.
-if (/\b(?:import|from)\b\s*["'({*\w]/.test(readFileSync(new URL('coords.js', dist), 'utf8'))) {
-  console.log('coords.js: must not import anything');
+// These are copied by themselves, so they must not need another file.
+for (const file of ['coords.js', 'walk.js']) {
+  if (!/\b(?:import|from)\b\s*["'({*\w]/.test(readFileSync(new URL(file, dist), 'utf8'))) continue;
+  console.log(`${file}: must not import anything`);
   over = true;
 }
 if (over) process.exit(1);

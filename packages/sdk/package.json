@@ -11,6 +11,7 @@
     ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
     "./rules": { "types": "./dist/rules.d.ts", "default": "./dist/rules.js" },
     "./coords": { "types": "./dist/coords.d.ts", "default": "./dist/coords.js" },
+    "./walk": { "types": "./dist/walk.d.ts", "default": "./dist/walk.js" },
     "./package.json": "./package.json"
   },
   "types": "./dist/index.d.ts",
