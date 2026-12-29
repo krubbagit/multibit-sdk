@@ -218,6 +218,8 @@ export interface Inventory {
   /** The row's own tags (an awarded row carries copies of its level's tags). */
   tags: ResourceTagDef[];
   fullImgPath?: string;
+  /** Not from the server: this is what a call that is not answered yet is expected to make of it. */
+  pending?: true;
 }
 
 /** Response delta: an inventory row changed by a process. */
@@ -262,6 +264,8 @@ export interface Process {
   resumedAtMs?: number;
   /** `createdOn` parsed to epoch ms by the remote mapper (cooldown and timer maths). */
   createdOnMs?: number;
+  /** Not from the server: shown ahead of the answer to its start. */
+  pending?: true;
 }
 
 /**

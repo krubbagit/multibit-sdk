@@ -1,12 +1,13 @@
 // One open save, in the terms a front end uses: actions, items and processes by contract key.
 
 import type { ActionKey, GameContract, NavKey, PlaceKey, ResourceKey, StatKey, StoryKey } from './contract/types';
-import { EntityStatus, ProcessType, ResourceType, SpecType, WorkflowType, classifyProcess } from './domain';
-import type { GameConfig, GameState, Guid, Inventory, InventoryChange, Process, ResourceTagDef, WorkflowDef } from './domain';
+import { EntityStatus, ProcessType, ResourceType, SpecType, WorkflowType, classifyProcess, newGuid } from './domain';
+import type { GameConfig, GameState, Guid, Inventory, InventoryChange, Process, ResourceTagDef, StartProcessRequest, WorkflowDef } from './domain';
 import { BackendError } from './errors';
 import { Places, type PlaceLoading } from './places';
 import type { GameBackend } from './port';
-import { CommandQueue, type Command } from './queue';
+import { predictTransfer } from './predict';
+import { CommandQueue, type Command, type Step } from './queue';
 import { affordableExecutions } from './rules/affordability';
 import { spaceUsed } from './rules/capacity';
 import { cooldownRemaining } from './rules/cooldown';
@@ -17,7 +18,7 @@ import { requirementLines } from './rules/requirement-message';
 import { effectiveTags, missingRequirements } from './rules/requirements';
 import { isLive } from './rules/view';
 import { buildStartRequest } from './start-request';
-import { SaveStore, collectChanges, placeAfter, type Snapshot } from './state/store';
+import { SaveStore, collectChanges, looksSame, placeAfter, type Snapshot } from './state/store';
 import { isMovable, isUsableChest, planTransfer, transferRefusal, withoutOtherSide, type ReadyTransfer, type TransferOrder } from './transfers';
 
 /** Where an item is: carried by the player, lying at the current place, or on sale. */
@@ -49,6 +50,8 @@ export interface Item<C extends GameContract> {
   readonly done?: true;
   /** Its own numbers, by stat key, such as a foe's health. Not set when it has none. */
   readonly stats?: { readonly [S in StatKey<C>]?: { readonly value: number; readonly max: number } };
+  /** Only with `optimistic`: shown ahead of the server's answer. A new stack gets another `id` with the answer. */
+  readonly pending?: true;
 }
 
 export interface SaveInventory<C extends GameContract> {
@@ -87,7 +90,8 @@ export interface StatChange<C extends GameContract> {
  * Why an action did not happen. SDK checks give `in_progress`, `target_missing`, `cooldown`,
  * `missing_requirement`, `missing_gear`, `no_foe`, `in_fight`, `already_done` and `automatic`; a refusal by the server gives its own code (`SaveBusy`,
  * `SlotFull`, `quantity_out_of_range`, ...) or `rejected`. Moving something (`pickUp`, `drop`, `put`, `take`) can also give
- * `not_movable`, `no_space`, `container_not_empty`, `none_left`, `destination_not_found` and `transfer_failed`. A newer
+ * `not_movable`, `no_space`, `container_not_empty`, `none_left`, `destination_not_found` and `transfer_failed`. With
+ * `optimistic` there are `not_sent` (a call before it did not get through) and `queue_full` (50 calls wait). A newer
  * server can send codes that are not listed here.
  */
 export interface Reason {
@@ -193,8 +197,20 @@ export interface Nav<C extends GameContract> {
   readonly reason?: Reason;
 }
 
-/** What a `change` listener is given. Empty for now: read what is new from `save`. */
-export interface SaveChange {}
+/** What a `change` listener is given. Read what is new from `save`. */
+export interface SaveChange {
+  /** Only with `optimistic`: stacks that were shown with an id of their own and now have the server's, old id to new. */
+  readonly renamed?: ReadonlyMap<string, string>;
+}
+
+/** Only with `optimistic`: a call that was accepted, and shown, and then did not happen. */
+export interface Rollback {
+  readonly call: 'run' | 'pickUp' | 'drop' | 'put' | 'take';
+  /** The action key or the item id the call was given. */
+  readonly subject: string;
+  /** As in the result; for a call that threw, `code` is that of the error, or its `kind`. */
+  readonly reason: Reason;
+}
 
 export interface RunOptions {
   /** Default 1. */
@@ -211,6 +227,7 @@ interface Ready {
 
 /** A call that is checked before it is sent, and answers with a result either way. */
 type Checked<C extends GameContract> = Command<Snapshot, ActionResult<C>, Reason>;
+type Sending<C extends GameContract> = Step<ActionResult<C>>;
 
 /** Types that can start with no item to act on: what they make, or teach, is not there yet. */
 const TARGETLESS: readonly WorkflowType[] = [
@@ -224,6 +241,8 @@ const XP_TAG = 23;
 
 const RETRY_MS = 1000;
 const MAX_RETRY_MS = 30_000;
+/** How many calls may wait with `optimistic`, where nothing else slows the player down. */
+const MAX_WAITING = 50;
 
 const own = (o: object, key: string): boolean => Object.prototype.hasOwnProperty.call(o, key);
 
@@ -250,8 +269,14 @@ export class Save<C extends GameContract> {
     publish: () => this.publish(),
   });
 
-  private readonly listeners = new Set<{ readonly tell: (change: SaveChange) => void }>();
+  private readonly listeners = new Set<{ readonly event: string; readonly tell: (news: any) => void }>();
   private isTelling = false;
+  /** Ids that stacks were shown with before the server gave them one, for as long as the save is open. */
+  private readonly ids = new Map<Guid, Guid>();
+  /** Those among them that the listeners have not heard of. */
+  private renamed = new Map<Guid, Guid>();
+  /** Calls that did not happen, to be told when `save` does not show them any more. */
+  private undone: Rollback[] = [];
 
   /** @internal use `client.saves` */
   constructor(
@@ -261,6 +286,7 @@ export class Save<C extends GameContract> {
     state: GameState,
     private readonly isOpen: (save: Save<C>) => boolean,
     places: PlaceLoading,
+    private readonly optimistic: boolean,
   ) {
     this.id = state.gameStateId;
     this.store = new SaveStore(config, state, backend.clock.now());
@@ -289,8 +315,14 @@ export class Save<C extends GameContract> {
    * Calls the listener after anything `save` shows has changed: once per answer, and once when the save was read again.
    * Not for timers, which run by the clock, and not for `pending` alone. Returns the function that stops it.
    */
-  on(_event: 'change', listener: (change: SaveChange) => void): () => void {
-    const entry = { tell: listener };
+  on(event: 'change', listener: (change: SaveChange) => void): () => void;
+  /**
+   * Calls the listener once for each call that was accepted and then did not happen. `save` has been read again and does
+   * not show it any more; a `change` listener is told right after. Only with `optimistic`.
+   */
+  on(event: 'rollback', listener: (undone: Rollback) => void): () => void;
+  on(event: string, listener: (news: any) => void): () => void {
+    const entry = { event, tell: listener };
     this.listeners.add(entry);
     return () => void this.listeners.delete(entry);
   }
@@ -408,12 +440,14 @@ export class Save<C extends GameContract> {
    * On arrival the result has `place`, and `save` shows the new place. A trip that takes time is `active`, and
    * the player arrives when it is collected.
    */
-  async travel(nav: NavKey<C> | Nav<C>): Promise<ActionResult<C>> {
-    const { action, target } = typeof nav === 'string' ? { action: nav, target: undefined } : nav;
-    if (!own(this.contract.navs, action)) {
-      throw new BackendError('precondition', `"${action}" is not a navigation item of this contract.`);
-    }
-    return this.run(action as string as ActionKey<C>, { target });
+  travel(nav: NavKey<C> | Nav<C>): Promise<ActionResult<C>> {
+    return attempt(() => {
+      const { action, target } = typeof nav === 'string' ? { action: nav, target: undefined } : nav;
+      if (!own(this.contract.navs, action)) {
+        throw new BackendError('precondition', `"${action}" is not a navigation item of this contract.`);
+      }
+      return this.run(action as string as ActionKey<C>, { target });
+    });
   }
 
   /** What is running. Computed from the server's clock at each read, so read it again to redraw a timer. */
@@ -443,18 +477,24 @@ export class Save<C extends GameContract> {
    * Runs an action. A refusal is a result with `status: 'failed'`; it throws a `BackendError` only when
    * the call itself went wrong (offline, signed out, server error) or the action is not in the contract.
    */
-  async run(action: ActionKey<C>, options: RunOptions = {}): Promise<ActionResult<C>> {
-    const workflow = this.workflow(action);
-    const quantity = options.quantity ?? 1;
-    if (!Number.isInteger(quantity) || quantity < 1) {
-      throw new BackendError('precondition', 'quantity must be a whole number of at least 1.');
-    }
-    const { shown } = this.store;
-    const here = options.target ?? this.targets(workflow, shown)[0]?.inventoryGuid;
-    // What the player saw is what is meant, also when it is gone by the turn of the call. When what is shown is known
-    // to be out of date, the choice waits for the re-read.
-    const target = this.stale ? options.target : here;
-    return this.submit({ lock: here ?? workflow.workflowGuid, plan: at => this.planRun(workflow, target, quantity, at) });
+  run(action: ActionKey<C>, options: RunOptions = {}): Promise<ActionResult<C>> {
+    return attempt(() => {
+      const workflow = this.workflow(action);
+      const quantity = options.quantity ?? 1;
+      assertQuantity(quantity);
+      const { shown } = this.store;
+      const here = this.real(options.target) ?? this.targets(workflow, shown)[0]?.inventoryGuid;
+      // What the player saw is what is meant, also when it is gone by the turn of the call. When what is shown is known
+      // to be out of date, the choice waits for the re-read.
+      const target = this.stale ? options.target : here;
+      const guid = newGuid();
+      return this.submit(
+        at => this.planRun(workflow, this.real(target), quantity, at, guid),
+        // Ahead of the answers the moves check themselves against each other, so only the same action is refused.
+        () => (this.optimistic ? `${workflow.workflowGuid} ${this.real(here)}` : (here ?? workflow.workflowGuid)),
+        ['run', action],
+      );
+    });
   }
 
   /**
@@ -471,7 +511,7 @@ export class Save<C extends GameContract> {
   collect(processId: string): Promise<ActionResult<C>> {
     const running = this.collecting.get(processId);
     if (running) return running;
-    const call = this.enqueue(() => this.collectOnce(processId)).finally(() => this.collecting.delete(processId));
+    const call = this.submit(() => ({ send: () => this.collectOnce(processId), apply: (result: ActionResult<C>) => result })).finally(() => this.collecting.delete(processId));
     this.collecting.set(processId, call);
     return call;
   }
@@ -519,50 +559,132 @@ export class Save<C extends GameContract> {
 
   // ---- internals ------------------------------------------------------------------------------
 
-  /** Shows what is confirmed, and tells it. Each listener runs by itself, after the step that is under way. */
+  /** Shows what is confirmed, and what the calls that wait are expected to do to it. */
   private publish(): void {
-    if (!this.store.publish() || this.isTelling) return;
+    const { confirmed } = this.store;
+    const next = this.optimistic ? this.queue.fold(confirmed) : confirmed;
+    for (const undone of this.undone.splice(0)) this.tell('rollback', undone);
+    this.show(next);
+  }
+
+  private show(next: Snapshot): void {
+    const { shown } = this.store;
+    for (const [old, real] of this.ids) if (shown.row(old) && !next.row(old)) this.renamed.set(old, real);
+    this.store.shown = next;
+    if (this.isTelling || next === shown || (this.optimistic && looksSame(next, shown))) return;
     this.isTelling = true;
     queueMicrotask(() => {
       this.isTelling = false;
-      for (const entry of this.listeners) queueMicrotask(() => this.listeners.has(entry) && entry.tell({}));
+      const { renamed } = this;
+      this.renamed = new Map();
+      this.tell('change', renamed.size > 0 ? { renamed } : {});
     });
   }
 
-  /** Refuses at once what cannot be done as things are shown now; the rest is checked again at its turn. */
-  private async submit(command: Checked<C>): Promise<ActionResult<C>> {
-    this.assertOpen();
-    const step = command.plan(this.store.shown);
-    if ('code' in step && !this.stale) return failed(step);
-    if (command.lock !== undefined && this.queue.holds(command.lock)) return failed({ code: 'in_progress', message: 'Already in progress.' });
-    const result = await this.queue.add(command);
-    return 'code' in result ? failed(result) : result;
+  /** Each listener runs by itself, after the step that is under way. */
+  private tell(event: string, news: unknown): void {
+    for (const entry of this.listeners) {
+      if (entry.event === event) queueMicrotask(() => this.listeners.has(entry) && entry.tell(news));
+    }
+  }
+
+  /** The id the server knows a thing by. */
+  private real<T extends Guid | undefined>(id: T): T {
+    return (this.ids.get(id ?? '') as T) ?? id;
+  }
+
+  /**
+   * Refuses at once what cannot be done as things are shown now; the rest is checked again at its turn.
+   * `undone` is for a call that is shown early, and tells the front end about it when it did not happen.
+   */
+  private submit(
+    plan: Checked<C>['plan'],
+    lock: () => string | undefined = () => undefined,
+    undone?: readonly [call: Rollback['call'], subject: string],
+  ): Promise<ActionResult<C>> {
+    return attempt(() => {
+      this.assertOpen();
+      const refuse = (reason: Reason): Promise<ActionResult<C>> => Promise.resolve(failed(reason));
+      const step = plan(this.store.shown);
+      if ('code' in step && !this.stale) return refuse(step);
+      const locked = lock();
+      if (locked !== undefined && this.queue.holds(locked)) return refuse({ code: 'in_progress', message: 'Already in progress.' });
+      const early = this.optimistic ? undone : undefined;
+      if (early && this.queue.size >= MAX_WAITING) return refuse({ code: 'queue_full', message: 'Too much at once. Wait a moment.' });
+      const call = this.queue
+        .add<ActionResult<C>, Reason>({
+          plan,
+          get lock() {
+            return lock();
+          },
+          over: (result, e) => {
+            const reason = result ? ('code' in result ? result : result.reason) : reasonOf(e as BackendError);
+            if (early && reason) this.undone.push({ call: early[0], subject: early[1], reason });
+          },
+        })
+        .then(result => ('code' in result ? failed<C>(result) : result));
+      if (early) {
+        call.catch(() => undefined); // it is told by `rollback`, so the caller may forget the promise
+        this.show(this.queue.fold(this.store.shown, -1));
+      }
+      return call;
+    });
   }
 
   /** For a call that needs no check, or can only be checked at its turn. */
-  private async enqueue<R>(work: () => Promise<R>, lock?: string): Promise<R> {
+  private async enqueue<R extends object>(work: () => Promise<R>, lock?: string): Promise<R> {
     this.assertOpen();
-    return this.queue.add<R>({ lock, plan: () => ({ send: work, apply: (result: R) => result }) });
+    const result = await this.queue.add<R, Reason>({ lock, plan: () => ({ send: work, apply: (answer: R) => answer }) });
+    if ('code' in result) throw new BackendError('unreachable', result.message, result);
+    return result;
   }
 
-  private planRun(workflow: WorkflowDef, target: Guid | undefined, quantity: number, at: Snapshot): ReturnType<Checked<C>['plan']> {
+  /** The step that sends a start or a move: once, or as `insist` does when it is shown early. */
+  private sending(
+    request: StartProcessRequest,
+    apply: (answer: Process) => ActionResult<C> | Promise<ActionResult<C>>,
+    predict?: (at: Snapshot) => Snapshot,
+  ): Sending<C> {
+    const send = (): Promise<Process> => this.backend.startProcess(request);
+    return this.optimistic
+      ? { predict, send: () => this.insist(send, apply), apply: (result: ActionResult<C>) => result }
+      : { send, apply, failed: e => this.refusedOrThrow(e) };
+  }
+
+  /** Sends what is shown already. When it did not happen, the save is read again before anybody is told. */
+  private async insist(send: () => Promise<Process>, apply: (answer: Process) => ActionResult<C> | Promise<ActionResult<C>>): Promise<ActionResult<C>> {
+    let result: ActionResult<C> | undefined;
+    let error: unknown;
+    try {
+      result = await apply(await send());
+    } catch (e) {
+      error = e;
+      if (isRefusal(e)) result = failed(reasonOf(e));
+    }
+    if (result && result.status !== 'failed') return result;
+    await this.readAgain();
+    if (result) return result;
+    if (isLost(error) || (error as BackendError).kind === 'auth') this.queue.giveUp();
+    throw error;
+  }
+
+  private planRun(workflow: WorkflowDef, target: Guid | undefined, quantity: number, at: Snapshot, guid: Guid): Sending<C> | Reason {
     const check = this.check(workflow, target, at);
     if ('code' in check) return check;
     // The request is clamped to what the target row holds. Say so instead of quietly running fewer.
     const most = clampQuantity(quantity, check.target);
     if (most < quantity) return { code: 'quantity_out_of_range', message: `Only ${most} at a time here.` };
-    const request = buildStartRequest({
-      ...check,
-      quantity,
-      playerInvGuid: at.playerCharInvGuid,
-      locationInvGuid: at.locationInvGuid,
-      currentTurn: at.currentTurn,
-    });
-    return {
-      send: () => this.backend.startProcess(request),
-      apply: (answer: Process) => this.accept(answer, request.quantity),
-      failed: e => this.refusedOrThrow(e),
-    };
+    const request = buildStartRequest(
+      {
+        ...check,
+        quantity,
+        playerInvGuid: at.playerCharInvGuid,
+        locationInvGuid: at.locationInvGuid,
+        currentTurn: at.currentTurn,
+      },
+      guid,
+    );
+    return this.sending(request, answer => this.accept(answer, request.quantity));
   }
 
   private async moveFoes(): Promise<FoeMove<C>[]> {
@@ -798,21 +920,23 @@ export class Save<C extends GameContract> {
   }
 
   private async refusedOrThrow(e: unknown): Promise<ActionResult<C>> {
-    if (e instanceof BackendError && e.kind === 'rejected') {
+    if (isRefusal(e)) {
       // The local check allowed this and the server did not, so what this page knows may be out of date: read it again next time.
       this.stale = true;
-      return failed({ code: e.code ?? 'rejected', message: e.message });
+      return failed(reasonOf(e));
     }
     return this.lost(e);
   }
 
   /** The server may have acted although its answer never came, so read the truth again. Then throws the error. */
   private async lost(e: unknown): Promise<never> {
-    if (e instanceof BackendError && ['unreachable', 'server', 'invalid-response'].includes(e.kind)) {
-      this.stale = true;
-      await this.ready().catch(() => undefined); // the next call tries again
-    }
+    if (isLost(e)) await this.readAgain();
     throw e;
+  }
+
+  private async readAgain(): Promise<void> {
+    this.stale = true;
+    await this.reload().catch(() => undefined); // the next call tries again
   }
 
   /** Checked before every request: the session is that of the save opened last. */
@@ -823,8 +947,6 @@ export class Save<C extends GameContract> {
   }
 
   private async ready(): Promise<void> {
-    this.assertOpen();
-    if (!this.stale) return;
     await this.reload();
     this.publish();
   }
@@ -981,9 +1103,9 @@ export class Save<C extends GameContract> {
 
   private contents(chest: Guid): Item<C>[] {
     const { index, shown } = this.store;
-    const row = shown.row(chest);
+    const row = shown.row(this.real(chest));
     if (!row || !isUsableChest(row, shown, index)) return [];
-    return shown.rows(i => i.parentInvGuid === chest && !i.inShop).map(i => this.item(i, 'chest', shown));
+    return shown.rows(i => i.parentInvGuid === row.inventoryGuid && !i.inShop).map(i => this.item(i, 'chest', shown));
   }
 
   private playerIn(at: Snapshot): Item<C> | undefined {
@@ -1011,6 +1133,7 @@ export class Save<C extends GameContract> {
         : {}),
       ...(i.status === EntityStatus.Completed && FINISHABLE.includes(i.rscType) ? { done: true as const } : {}),
       ...(tags.length > 0 ? { stats: Object.fromEntries(tags) as Item<C>['stats'] } : {}),
+      ...(i.pending ? { pending: true as const } : {}),
     };
   }
 
@@ -1041,29 +1164,46 @@ export class Save<C extends GameContract> {
   }
 
   /** These are transfers, not workflows: the row changes its parent, as in the built-in client. */
-  private async transfer(order: TransferOrder): Promise<ActionResult<C>> {
-    const { quantity } = order;
-    if (quantity !== undefined && (!Number.isInteger(quantity) || quantity < 1)) {
-      throw new BackendError('precondition', 'quantity must be a whole number of at least 1.');
-    }
-    return this.submit({ lock: order.item, plan: at => this.planMove(order, at) });
+  private transfer(order: TransferOrder): Promise<ActionResult<C>> {
+    return attempt(() => {
+      const { kind, item, chest, quantity } = order;
+      assertQuantity(quantity ?? 1);
+      const guid = newGuid();
+      return this.submit(
+        at => this.planMove({ ...order, item: this.real(item), chest: this.real(chest) }, at, guid),
+        () => (this.optimistic ? undefined : item),
+        [kind, item],
+      );
+    });
   }
 
-  private planMove(order: TransferOrder, at: Snapshot): ReturnType<Checked<C>['plan']> {
-    const ready = planTransfer(order, at, this.store.index, row => this.nameOf(row));
+  private planMove(order: TransferOrder, at: Snapshot, guid: Guid): Sending<C> | Reason {
+    const { index } = this.store;
+    const ready = planTransfer(order, at, index, row => this.nameOf(row), guid);
     if ('code' in ready) return ready;
     const { request } = ready;
-    return {
-      send: () => this.backend.startProcess(request),
-      apply: async (answer: Process) => {
+    return this.sending(
+      request,
+      answer => {
         const refused = transferRefusal(answer);
-        if (!refused) return this.accept(answer, request.quantity, ready);
+        if (!refused) {
+          this.landed(ready, answer.changes);
+          return this.accept(answer, request.quantity, ready);
+        }
         // Nothing moved, though the check allowed it: what this page knows may be out of date.
         this.stale = true;
         return failed(refused);
       },
-      failed: e => this.refusedOrThrow(e),
-    };
+      shown => predictTransfer(shown, ready, index),
+    );
+  }
+
+  /** Remembers which stack a move ended up in, for whoever has the id it was shown with. */
+  private landed({ row, request }: ReadyTransfer, rows: readonly Inventory[]): void {
+    const stack = rows.find(
+      r => r.parentInvGuid === request.destParentInvGuid && r.resourceLevelId === row.resourceLevelId && r.inventoryGuid !== row.inventoryGuid,
+    );
+    if (stack) this.ids.set(request.processGuid, stack.inventoryGuid);
   }
 
   private look(i: Inventory): Pick<Item<C>, 'key' | 'name' | 'quantity' | 'imageUrl'> {
@@ -1098,6 +1238,26 @@ const idOf = (item: { readonly id: string } | string): string => (typeof item ==
 
 /** What can be finished and stays in the save as a row. */
 const FINISHABLE: readonly ResourceType[] = [ResourceType.Quest, ResourceType.Achievement, ResourceType.Enemy];
+
+/** Mistakes in a call reject its promise; nothing is thrown at the caller. */
+function attempt<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return call();
+  } catch (e) {
+    return Promise.reject(e);
+  }
+}
+
+function assertQuantity(quantity: number): void {
+  if (!Number.isInteger(quantity) || quantity < 1) throw new BackendError('precondition', 'quantity must be a whole number of at least 1.');
+}
+
+const isRefusal = (e: unknown): e is BackendError => e instanceof BackendError && e.kind === 'rejected';
+
+/** The server may have acted although its answer never came. */
+const isLost = (e: unknown): boolean => e instanceof BackendError && ['unreachable', 'server', 'invalid-response'].includes(e.kind);
+
+const reasonOf = ({ code, kind, message }: BackendError): Reason => ({ code: code ?? kind, message });
 
 const nothing = { changes: [], stories: [], stats: [], finished: [] };
 

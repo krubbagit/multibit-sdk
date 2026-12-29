@@ -15,6 +15,7 @@ export type {
   PlacePreview,
   PlaceStory,
   Reason,
+  Rollback,
   RunningProcess,
   RunOptions,
   Save,

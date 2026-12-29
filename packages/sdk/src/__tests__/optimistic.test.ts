@@ -1,0 +1,501 @@
+import { describe, expect, it } from 'vitest';
+import { createSaves } from '../client';
+import { generateContract } from '../contract/generate';
+import type { GameContract } from '../contract/types';
+import { EntityStatus, ProcessType, ResourceType, WorkflowType } from '../domain';
+import type { GameConfig, Inventory, InventoryChange, Process, ResourceDef, StartProcessRequest } from '../domain';
+import { BackendError, type BackendErrorKind } from '../errors';
+import { L579, LOC, PLAYER, inv, proc, start579 } from '../rules/__tests__/helpers';
+import type { Rollback, Save } from '../save';
+import { findWorkflow, game579Raw, game579Scenes } from '../testing/config-fixtures';
+import { deferred, settle, shownDuring } from '../testing/deferred';
+import { FakeBackend, sampleState } from '../testing/fake-backend';
+
+const T0 = 1_800_000_000_000;
+const contract: GameContract = generateContract(game579Raw, game579Scenes);
+const CRATE = 90001;
+
+/** Lumber (a stack) and the Axe (a unique thing) can be moved, and there is a Crate with 5 units of space. */
+function movable(config: GameConfig): void {
+  const resourceOf = (level: number): ResourceDef => config.resources.find(r => r.levels.some(l => l.resourceLevelId === level))!;
+  for (const level of [L579.lumber, L579.axe1]) resourceOf(level).meta = { canTx: 1 };
+  resourceOf(L579.axe1).isUnique = true;
+  config.resources.push({
+    resourceId: CRATE,
+    name: 'Crate',
+    rscType: ResourceType.Chest,
+    isUnique: true,
+    levels: [{ resourceLevelId: CRATE, resourceId: CRATE, level: 1, cap: 5, rscType: ResourceType.Chest, isUnique: true, workflows: [], tags: [] }],
+  });
+}
+
+const lumber = (inventoryGuid: string, parentInvGuid: string, quantity: number): Inventory =>
+  inv({ inventoryGuid, resourceLevelId: L579.lumber, quantity, parentInvGuid });
+const axe = (parentInvGuid: string): Inventory =>
+  inv({ inventoryGuid: 'axe', resourceLevelId: L579.axe1, rscType: ResourceType.Gear, parentInvGuid });
+const crate = inv({ inventoryGuid: 'crate', resourceLevelId: CRATE, rscType: ResourceType.Chest, parentInvGuid: LOC });
+const no = (kind: BackendErrorKind, code?: string): BackendError => new BackendError(kind, `${code ?? kind}.`, { code });
+
+/** A request on its way. The test says when the server acts on it and what comes back. */
+interface Sent {
+  readonly req: StartProcessRequest;
+  /** The server does it, and the answer arrives. */
+  ok(more?: Partial<Process>): void;
+  /** The server does it, or not, and this arrives instead of the answer. */
+  fail(error: BackendError, acted?: boolean): void;
+  answer(p: Partial<Process>): void;
+}
+
+/** A server that moves things as the real one does: a stack goes onto the live one, or gets a new id. */
+function server(extra: Inventory[] = [], options: { config?: (c: GameConfig) => void; optimistic?: boolean } = {}) {
+  const start = start579();
+  movable(start.config);
+  options.config?.(start.config);
+  const rows = new Map([...start.items, ...extra].map(i => [i.inventoryGuid, i]));
+  const answered = new Map<string, Process>();
+  let made = 0;
+
+  const move = ({ targetInvGuid, destParentInvGuid: to, quantity }: StartProcessRequest): InventoryChange[] => {
+    const row = rows.get(targetInvGuid)!;
+    const put = (r: Inventory, by: number): InventoryChange => {
+      const next = { ...r, quantity: r.quantity + by };
+      if (next.quantity > 0) rows.set(r.inventoryGuid, next);
+      else rows.delete(r.inventoryGuid);
+      return { ...next, qtyChg: by };
+    };
+    if (row.resourceLevelId === L579.axe1) {
+      rows.set('axe', { ...row, parentInvGuid: to });
+      return [{ ...row, quantity: 0, qtyChg: -1 }, { ...row, parentInvGuid: to, qtyChg: 1 }];
+    }
+    const onto = [...rows.values()].find(r => r.parentInvGuid === to && r.resourceLevelId === row.resourceLevelId && r !== row);
+    return [put(row, -quantity), put(onto ?? { ...row, inventoryGuid: `server-${++made}`, parentInvGuid: to, quantity: 0 }, quantity)];
+  };
+  const act = (req: StartProcessRequest): Process => {
+    let p = answered.get(req.processGuid);
+    if (!p) {
+      const isMove = req.procType === ProcessType.IsTransfer;
+      p = proc({ processGuid: req.processGuid, procType: req.procType, targetInvGuid: req.targetInvGuid, changes: isMove ? move(req) : [] });
+      answered.set(req.processGuid, p);
+    }
+    return p;
+  };
+
+  const backend = new FakeBackend();
+  backend.clockMs = T0;
+  const sent: Sent[] = [];
+  backend.handlers.startProcess = req => {
+    const { promise, resolve, reject } = deferred<Process>();
+    sent.push({
+      req,
+      ok: more => resolve({ ...act(req), ...more }),
+      fail: (error, acted = false) => {
+        if (acted) act(req);
+        reject(error);
+      },
+      answer: p => resolve(proc({ processGuid: req.processGuid, ...p })),
+    });
+    return promise;
+  };
+  const atPlace = (i: Inventory | undefined): boolean =>
+    !!i && i.inventoryGuid !== PLAYER && (i.parentInvGuid === LOC || (i.parentInvGuid !== PLAYER && !!i.parentInvGuid && atPlace(rows.get(i.parentInvGuid))));
+  const processes: Process[] = [];
+  const state = (id: number) =>
+    sampleState({ gameStateId: id, gameConfigId: 579, inventory: [...rows.values()].filter(i => !atPlace(i)), processes: [...processes] });
+  backend.handlers.getGameConfig = async () => start.config;
+  backend.handlers.newGame = async () => state(42);
+  backend.handlers.loadGame = async id => state(id);
+  backend.handlers.inventoryForLocation = async () => [...rows.values()].filter(atPlace);
+  const saves = createSaves(contract, backend, { resume: async () => false }, 'lazy', options.optimistic ?? true);
+  return { backend, saves, rows, sent, processes, config: start.config };
+}
+
+type AnySave = Save<GameContract>;
+
+async function open(...args: Parameters<typeof server>) {
+  const s = server(...args);
+  const save: AnySave = await s.saves.new();
+  s.backend.calls.length = 0;
+  const undone: Rollback[] = [];
+  save.on('rollback', u => undone.push(u));
+  return { ...s, save, undone, codes: () => undone.map(u => [u.call, u.subject, u.reason.code]) };
+}
+
+/** Where every piece of something is: id, quantity and whether it is pending, for floor, bag and crate. */
+const where = (save: AnySave, key: string) => {
+  const at = (items: ReturnType<AnySave['inventory']['list']>) =>
+    items.filter(i => i.key === key).map(i => `${i.id}:${i.quantity}${i.pending ? '?' : ''}`);
+  return { floor: at(save.inventory.list('place')), bag: at(save.inventory.list()), crate: at(save.inventory.contents('crate')) };
+};
+const total = (save: AnySave, key: string): number =>
+  [...save.inventory.list('place'), ...save.inventory.list(), ...save.inventory.contents('crate')]
+    .filter(i => i.key === key)
+    .reduce((sum, i) => sum + i.quantity, 0);
+const nowhere = { floor: [], bag: [], crate: [] };
+const code = async (p: Promise<{ reason?: { code: string } }>): Promise<string | undefined> => (await p).reason?.code;
+const kindOf = (p: Promise<unknown>): Promise<unknown> => p.then(() => 'resolved', (e: BackendError) => e.kind);
+
+describe('optimistic: moves', () => {
+  it('shows a move before any answer, and then without the mark', async () => {
+    const { save, sent, undone } = await open([axe(LOC)]);
+    const call = save.pickUp('axe');
+    expect(where(save, 'axe')).toEqual({ ...nowhere, bag: ['axe:1?'] });
+    expect(save.pending).toBe(1);
+    sent[0].ok();
+    expect(await call).toMatchObject({ status: 'awarded', changes: [{ key: 'axe', delta: 1 }] });
+    expect(where(save, 'axe')).toEqual({ ...nowhere, bag: ['axe:1'] });
+    expect(undone).toEqual([]);
+  });
+
+  it('without the option nothing is shown early, marked or taken back', async () => {
+    const { save, sent, undone } = await open([axe(LOC), crate], { optimistic: false });
+    const call = save.pickUp('axe');
+    expect(where(save, 'axe')).toEqual({ ...nowhere, floor: ['axe:1'] });
+    expect(await code(save.put('axe', 'crate'))).toBe('target_missing');
+    sent[0].fail(no('rejected', 'SaveBusy'));
+    expect(await code(call)).toBe('SaveBusy');
+    await settle();
+    expect([sent.length, undone]).toEqual([1, []]);
+  });
+
+  it('pick up an axe and put it in a chest; the second is refused', async () => {
+    const { save, sent, rows, codes, backend } = await open([axe(LOC), crate]);
+    const log: unknown[] = [];
+    save.on('change', () => log.push(['change', where(save, 'axe'), save.pending]));
+    save.on('rollback', () => log.push(['rollback', where(save, 'axe')]));
+    const first = save.pickUp('axe');
+    const second = save.put('axe', 'crate');
+    expect(where(save, 'axe')).toEqual({ ...nowhere, crate: ['axe:1?'] });
+    await settle();
+    expect(sent).toHaveLength(1);
+    sent[0].ok();
+    expect((await first).status).toBe('awarded');
+    expect(where(save, 'axe')).toEqual({ ...nowhere, crate: ['axe:1?'] });
+    await settle();
+    log.length = 0;
+
+    rows.set('other', lumber('other', 'crate', 5)); // from another tab
+    sent[1].answer({ status: EntityStatus.Failed, errCode: 'no_space', errMsg: 'Full.' });
+    const seen = await shownDuring(second.then(() => log.push('settled')), () => where(save, 'axe'));
+    expect(seen).toEqual([{ ...nowhere, crate: ['axe:1?'] }, { ...nowhere, bag: ['axe:1'] }]);
+    const after = { ...nowhere, bag: ['axe:1'] };
+    expect(log).toEqual([['rollback', after], ['change', after, 0], 'settled']);
+    expect(await second).toMatchObject({ status: 'failed', reason: { code: 'no_space' } });
+    expect(where(save, 'lumber').crate).toEqual(['other:5']);
+    expect(codes()).toEqual([['put', 'axe', 'no_space']]);
+    expect(backend.calls.filter(c => c === 'loadGame')).toHaveLength(1);
+  });
+
+  it('when the first is refused, what depends on it is taken back with it and never sent', async () => {
+    const { save, sent, rows, codes } = await open([axe(LOC), lumber('floor', LOC, 2), crate]);
+    const told: unknown[] = [];
+    save.on('change', () => told.push([where(save, 'axe'), codes().length]));
+    const calls = [save.pickUp('axe'), save.pickUp('floor'), save.put('axe', 'crate')];
+    await settle();
+    told.length = 0;
+    rows.delete('axe'); // another tab took it
+    sent[0].fail(no('rejected'));
+    expect(await code(calls[0])).toBe('rejected');
+    // The unrelated one goes on. The other is told at once, although the answer to the one before it is not there yet.
+    expect(codes()).toEqual([['pickUp', 'axe', 'rejected'], ['put', 'axe', 'target_missing']]);
+    expect(told).toEqual([[nowhere, 2]]);
+    await settle();
+    expect(sent).toHaveLength(2);
+    sent[1].ok();
+    expect((await calls[1]).status).toBe('awarded');
+    expect(await code(calls[2])).toBe('target_missing');
+    await settle();
+    expect([sent.length, codes().length]).toEqual([2, 2]);
+  });
+
+  it('a thing is never in two places or in none, whenever one looks', async () => {
+    const { save, sent } = await open([axe(LOC), lumber('floor', LOC, 3), crate]);
+    const totals = new Set<string>();
+    const look = (): string => `${total(save, 'axe')} ${total(save, 'lumber')}`;
+    save.on('change', () => totals.add(look()));
+    const calls = Promise.all([
+      save.pickUp('floor', { quantity: 1 }),
+      save.pickUp('axe'),
+      save.put('axe', 'crate'),
+      save.pickUp('floor'),
+      save.take('axe'),
+      save.drop('axe'),
+    ]);
+    totals.add(look());
+    for (let i = 0; i < 6; i++) {
+      if (i === 2) sent[i]?.fail(no('rejected'));
+      else sent[i]?.ok();
+      for (let tick = 0; tick < 60; tick++) {
+        await undefined;
+        totals.add(look());
+      }
+    }
+    expect((await calls).map(r => r.status)).toContain('failed');
+    expect([...totals]).toEqual(['1 3']);
+  });
+
+  it('answers in the order of the calls and repeats: each change is told once, and only when something is new', async () => {
+    const { save, sent } = await open([axe(LOC), lumber('floor', LOC, 3)]);
+    let told = 0;
+    save.on('change', () => told++);
+    const calls = [save.pickUp('axe'), save.run('axe.buy')];
+    await settle();
+    expect(told).toBe(1);
+    sent[0].ok();
+    await calls[0];
+    await settle();
+    expect(told).toBe(2);
+    // Refused: the save is read again, and it is as it was.
+    sent[1].fail(no('rejected'));
+    await calls[1];
+    await settle();
+    expect(told).toBe(2);
+  });
+
+  describe('new ids', () => {
+    it('a queued call that names a new stack is sent with the id of the server, and the old id still works', async () => {
+      const { save, sent } = await open([lumber('floor', LOC, 3), crate]);
+      const renamed: unknown[] = [];
+      save.on('change', c => c.renamed && renamed.push([...c.renamed]));
+      const first = save.pickUp('floor', { quantity: 2 });
+      const [item] = save.inventory.list().filter(i => i.key === 'lumber');
+      expect(where(save, 'lumber')).toEqual({ floor: ['floor:1?'], bag: [`${item.id}:2?`], crate: [] });
+      const second = save.put(item, 'crate', { quantity: 1 });
+      expect(sent).toHaveLength(1);
+      sent[0].ok();
+      await first;
+      await settle();
+      expect(sent[1].req).toMatchObject({ targetInvGuid: 'server-1', destParentInvGuid: 'crate', quantity: 1 });
+      expect(renamed).toEqual([[[item.id, 'server-1']]]);
+      sent[1].ok();
+      await second;
+      expect(where(save, 'lumber')).toEqual({ floor: ['floor:1'], bag: ['server-1:1'], crate: ['server-2:1'] });
+      void save.put(item, 'crate');
+      expect(sent[2].req).toMatchObject({ targetInvGuid: 'server-1', quantity: 1 });
+      expect(where(save, 'lumber')).toEqual({ floor: ['floor:1'], bag: [], crate: ['server-2:2?'] });
+      const ids = new Set(sent.flatMap(({ req }) => [req.targetInvGuid, req.destParentInvGuid]));
+      expect(ids).not.toContain(item.id);
+    });
+
+    it('pick up, put away and take out one stack, with no answer yet', async () => {
+      const { save, sent, undone } = await open([lumber('floor', LOC, 3), crate]);
+      const only = (at: 'bag' | 'crate'): string => where(save, 'lumber')[at][0].split(':')[0];
+      const renamed = new Map<string, string>();
+      save.on('change', c => c.renamed?.forEach((real, temp) => renamed.set(temp, real)));
+      const calls = [save.pickUp('floor'), save.put(only('bag'), 'crate'), save.take(only('crate'))];
+      const last = only('bag');
+      expect(where(save, 'lumber')).toEqual({ ...nowhere, bag: [`${last}:3?`] });
+      for (let i = 0; i < 3; i++) {
+        await settle();
+        expect(total(save, 'lumber')).toBe(3);
+        sent[i].ok();
+      }
+      expect((await Promise.all(calls)).map(r => r.status)).toEqual(['awarded', 'awarded', 'awarded']);
+      expect(sent.map(s => s.req.targetInvGuid)).toEqual(['floor', 'server-1', 'server-2']);
+      expect(where(save, 'lumber')).toEqual({ ...nowhere, bag: ['server-3:3'] });
+      await settle();
+      expect([...renamed]).toEqual([[last, 'server-3']]);
+      expect(undone).toEqual([]);
+    });
+
+    it('the server puts it on a stack this page does not know', async () => {
+      const { save, sent, rows } = await open([lumber('floor', LOC, 1), crate]);
+      rows.set('unknown', lumber('unknown', PLAYER, 4));
+      const call = save.pickUp('floor');
+      const [item] = save.inventory.list().filter(i => i.key === 'lumber');
+      sent[0].ok();
+      await call;
+      expect(where(save, 'lumber').bag).toEqual(['unknown:5']);
+      void save.put(item, 'crate');
+      expect(sent[1].req).toMatchObject({ targetInvGuid: 'unknown', quantity: 5 });
+    });
+
+    it('used up at once by what the pick-up set off: what was to follow is dropped', async () => {
+      const { save, sent, codes } = await open([lumber('floor', LOC, 1), crate]);
+      const call = save.pickUp('floor');
+      const [item] = save.inventory.list().filter(i => i.key === 'lumber');
+      const next = save.put(item, 'crate');
+      const gone = lumber('server-1', PLAYER, 0);
+      sent[0].answer({ changes: [{ ...lumber('floor', LOC, 0), qtyChg: -1 }, { ...gone, qtyChg: 0 }] });
+      await call;
+      expect(await code(next)).toBe('target_missing');
+      expect([sent.length, codes().length, where(save, 'lumber')]).toEqual([1, 1, nowhere]);
+    });
+
+    it('contents, target and lock take the id a thing had', async () => {
+      const usable = (c: GameConfig): void =>
+        void Object.assign(findWorkflow(c, L579.wood, WorkflowType.Sell), { resourceLevelId: L579.lumber, workflowType: WorkflowType.Open, specs: [] });
+      const { save, sent } = await open([lumber('floor', LOC, 1)], { config: usable });
+      const first = save.pickUp('floor');
+      const temp = save.inventory.list().find(i => i.key === 'lumber')!.id;
+      const use = save.run('wood.sell', { target: temp });
+      sent[0].ok();
+      await first;
+      await settle();
+      expect(sent[1].req.targetInvGuid).toBe('server-1');
+      expect(await code(save.run('wood.sell', { target: 'server-1' }))).toBe('in_progress');
+      expect(await code(save.run('wood.sell', { target: temp }))).toBe('in_progress');
+      sent[1].ok();
+      expect((await use).status).toBe('awarded');
+      expect(save.inventory.contents(temp)).toEqual([]);
+    });
+  });
+
+  it('a call made while an answer is being completed leaves what is shown alone', async () => {
+    const { save, sent, rows, undone, backend } = await open([lumber('floor', LOC, 3)]);
+    const read = deferred<Inventory[]>();
+    backend.handlers.inventoryForLocation = () => read.promise;
+    const call = save.pickUp('floor', { quantity: 1 });
+    // What it set off takes the player elsewhere, so the answer is shown when that place has been read.
+    const there = inv({ inventoryGuid: 'overlook-guid', resourceLevelId: 30748, rscType: ResourceType.Location });
+    sent[0].answer({
+      changes: [{ ...lumber('server-1', PLAYER, 1), qtyChg: 1 }, { ...there, qtyChg: 1 }, { ...rows.get(PLAYER)!, parentInvGuid: 'overlook-guid' }],
+    });
+    await settle();
+    void save.run('wood.buy');
+    expect([save.place?.key, save.inventory.count('lumber'), undone]).toEqual(['startLocation', 1, []]);
+    read.resolve([]);
+    expect((await call).place?.key).toBe('overlook');
+    expect([save.inventory.count('lumber'), undone]).toEqual([1, []]);
+  });
+
+  it('counts what is still on its way against the space in the bag and in a chest', async () => {
+    const { save, sent } = await open([lumber('bag', PLAYER, 6), crate]);
+    void save.put('bag', 'crate', { quantity: 3 });
+    expect(await code(save.put('bag', 'crate', { quantity: 3 }))).toBe('no_space');
+    void save.put('bag', 'crate', { quantity: 2 });
+    await settle();
+    expect(sent).toHaveLength(1);
+    expect(where(save, 'lumber')).toMatchObject({ bag: ['bag:1?'], crate: [expect.stringMatching(/:5\?$/)] });
+  });
+
+  it('tells the same changes with and without the option, also when an answer is ambiguous', async () => {
+    const results = [];
+    for (const optimistic of [true, false]) {
+      const { save, sent } = await open([lumber('floor', LOC, 2), lumber('bag', PLAYER, 3)], { optimistic });
+      const call = save.pickUp('floor');
+      // A workflow it set off took one: its row is copied onto the outer answer with the new quantity but the old amount.
+      const inner = proc({ processGuid: 'inner', changes: [{ ...lumber('bag', PLAYER, 4), ord: 1, qtyChg: -1 }] });
+      sent[0].answer({
+        changes: [{ ...lumber('floor', LOC, 0), ord: 1, qtyChg: -2 }, { ...lumber('bag', PLAYER, 4), ord: 1, qtyChg: 2 }],
+        modifiedProcesses: [inner],
+      });
+      results.push((await call).changes, save.inventory.count('lumber'));
+    }
+    expect(results.slice(0, 2)).toEqual([[{ key: 'lumber', name: 'Lumber', delta: 1 }], 4]);
+    expect(results.slice(2)).toEqual(results.slice(0, 2));
+  });
+
+  it('a double tap on an instant action runs it once; a second move of the same thing has nothing left to move', async () => {
+    const { save, sent, undone } = await open([axe(LOC)]);
+    void save.run('wood.buy');
+    expect(await code(save.run('wood.buy'))).toBe('in_progress');
+    void save.pickUp('axe');
+    expect(await code(save.pickUp('axe'))).toBe('target_missing');
+    await settle();
+    expect([sent.length, undone]).toEqual([1, []]);
+  });
+
+  it('refuses the 51st call at once', async () => {
+    const { save, undone } = await open([lumber('bag', PLAYER, 60)]);
+    const calls = Array.from({ length: 51 }, () => save.drop('bag', { quantity: 1 }));
+    expect(await code(calls[50])).toBe('queue_full');
+    expect([save.pending, save.inventory.count('lumber'), undone]).toEqual([50, 10, []]);
+  });
+});
+
+describe('optimistic: what goes wrong', () => {
+  it('a refusal whose re-read fails: the thing is back, it is told, and the next call reads', async () => {
+    const { save, sent, backend, codes } = await open([axe(LOC)]);
+    const load = backend.handlers.loadGame;
+    backend.handlers.loadGame = async () => {
+      throw no('unreachable');
+    };
+    const call = save.pickUp('axe');
+    sent[0].fail(no('rejected'));
+    expect(await code(call)).toBe('rejected');
+    expect([where(save, 'axe').floor, codes()]).toEqual([['axe:1'], [['pickUp', 'axe', 'rejected']]]);
+    backend.handlers.loadGame = load;
+    backend.calls.length = 0;
+    void save.pickUp('axe');
+    await settle();
+    expect(backend.calls).toEqual(['loadGame', 'inventoryForLocation', 'startProcess']);
+  });
+
+  it.each<[string, Partial<Process>, string]>([
+    ['the server did nothing', { quantity: 0 }, 'nothing_done'],
+    ['a Failed answer', { status: EntityStatus.Failed, errMsg: 'No.' }, 'rejected'],
+    ['a Cancelled answer', { status: EntityStatus.Cancelled }, 'cancelled'],
+  ])('%s: the save is read again, then it is told', async (_, answer, reason) => {
+    const { save, sent, backend, codes } = await open();
+    const call = save.run('wood.buy');
+    sent[0].answer(answer);
+    expect(await code(call)).toBe(reason);
+    expect(codes()).toEqual([['run', 'wood.buy', reason]]);
+    expect(backend.calls).toEqual(['startProcess', 'loadGame', 'inventoryForLocation']);
+  });
+
+  it('signed out: throws at once, and what waits is not sent', async () => {
+    const { save, sent, codes } = await open([axe(LOC), lumber('floor', LOC, 1)]);
+    let told = 0;
+    const calls = [save.pickUp('axe'), save.pickUp('floor'), save.run('wood.buy')];
+    const turns = [kindOf(save.catchUp()), kindOf(save.foeTurn())];
+    await settle();
+    save.on('change', () => told++);
+    sent[0].fail(no('auth'));
+    expect(await kindOf(calls[0])).toBe('auth');
+    expect(await Promise.all(calls.slice(1).map(code))).toEqual(['not_sent', 'not_sent']);
+    expect(await Promise.all(turns)).toEqual(['unreachable', 'unreachable']);
+    expect(codes()).toEqual([['pickUp', 'axe', 'auth'], ['pickUp', 'floor', 'not_sent'], ['run', 'wood.buy', 'not_sent']]);
+    expect([sent.length, where(save, 'axe').floor, where(save, 'lumber').floor]).toEqual([1, ['axe:1'], ['floor:1']]);
+    await settle();
+    expect(told).toBe(1);
+  });
+
+  it('another save is opened: nothing that waits is sent, and each is told', async () => {
+    const { save, saves, sent, codes } = await open([axe(LOC), lumber('floor', LOC, 1)]);
+    const calls = [save.pickUp('axe'), save.pickUp('floor'), save.run('wood.buy'), save.run('axe.buy')];
+    await saves.new();
+    sent[0].ok();
+    expect((await calls[0]).status).toBe('awarded');
+    expect(await Promise.all(calls.slice(1).map(kindOf))).toEqual(['precondition', 'precondition', 'precondition']);
+    expect([sent.length, codes().map(c => c[2])]).toEqual([1, ['precondition', 'precondition', 'precondition']]);
+  });
+
+  it('a promise that nobody holds does not become an unhandled rejection; a mistake in the call does', async () => {
+    const unhandled: BackendError[] = [];
+    const listener = (e: unknown): void => void unhandled.push(e as BackendError);
+    const others = process.listeners('unhandledRejection');
+    process.removeAllListeners('unhandledRejection').on('unhandledRejection', listener);
+    try {
+      const { save, sent } = await open([axe(LOC)]);
+      void save.pickUp('axe');
+      void save.travel('toOverlook.travel');
+      sent[0].fail(no('auth'));
+      await settle();
+      expect(unhandled).toEqual([]);
+      void save.pickUp('axe', { quantity: 0 });
+      void save.run('nope' as never);
+      await settle();
+      expect(unhandled.map(e => e.kind)).toEqual(['precondition', 'precondition']);
+    } finally {
+      process.removeAllListeners('unhandledRejection');
+      for (const other of others) process.on('unhandledRejection', other);
+    }
+  });
+
+  it('a pick-up made during a trip is taken back on arrival', async () => {
+    const { save, sent, rows, codes } = await open([axe(LOC)]);
+    const trip = save.travel('toOverlook.travel');
+    const late = save.pickUp('axe');
+    expect(where(save, 'axe').bag).toEqual(['axe:1?']);
+    const there = inv({ inventoryGuid: 'overlook-guid', resourceLevelId: 30748, rscType: ResourceType.Location });
+    const states: unknown[] = [];
+    save.on('change', () => states.push([save.place?.key, where(save, 'axe').bag, codes().length]));
+    sent[0].answer({ changes: [{ ...there, qtyChg: 1 }, { ...rows.get(PLAYER)!, parentInvGuid: 'overlook-guid' }] });
+    expect((await trip).place?.key).toBe('overlook');
+    expect(await code(late)).toBe('target_missing');
+    await settle();
+    expect(states.slice(-1)).toEqual([['overlook', [], 1]]);
+    expect([sent.length, codes()]).toEqual([1, [['pickUp', 'axe', 'target_missing']]]);
+  });
+});

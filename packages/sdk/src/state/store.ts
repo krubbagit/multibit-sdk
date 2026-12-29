@@ -100,9 +100,24 @@ export class Snapshot implements InventoryView {
   }
 }
 
+const same = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+/** What a front end can see of the processes. Not a finished move, and not `completedSeconds`, which each read counts anew. */
+const timers = ({ processes }: Snapshot): unknown =>
+  processes.filter(p => p.workflowGuid).map(p => [p.processGuid, p.status, p.createdOnMs, p.resumedAtMs, p.startTurn, p.pending]);
+
+/** Compares what is in them: a prediction is made anew after each answer, and mostly comes out as it was. */
+export const looksSame = (a: Snapshot, b: Snapshot): boolean =>
+  a.locationInvGuid === b.locationInvGuid &&
+  a.currentTurn === b.currentTurn &&
+  same(timers(a), timers(b)) &&
+  a.items.length === b.items.length &&
+  a.items.every(i => same(i, b.row(i.inventoryGuid)));
+
 /**
- * Answers are written to `confirmed`; the front end sees `shown`. They are the same between two answers. An answer that
- * needs another read to be complete, such as an arrival, is shown when that is done.
+ * Answers are written to `confirmed`; the front end sees `shown`. They are the same between two answers, but for what
+ * is shown ahead of an answer. An answer that needs another read to be complete, such as an arrival, is shown when that
+ * is done.
  */
 export class SaveStore {
   readonly index: ConfigIndex;
@@ -127,13 +142,6 @@ export class SaveStore {
       currentTurn: state.currentTurn,
       isTurnBased: this.index.config.isTurnBased,
     });
-  }
-
-  /** Lets the front end see what the answers brought. Tells whether there was anything new. */
-  publish(): boolean {
-    const isNew = this.shown !== this.confirmed;
-    this.shown = this.confirmed;
-    return isNew;
   }
 
   /** Applies one answer and what the server did by itself after it. A Failed process changes no inventory. */

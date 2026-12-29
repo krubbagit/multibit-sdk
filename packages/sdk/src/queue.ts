@@ -5,6 +5,8 @@ import type { Reason } from './save';
 
 /** A call that may go ahead: what to send, and what to make of the answer. */
 export interface Step<R, A = unknown> {
+  /** The state (that of the command) as it is expected to be after the call, to show before it is answered. Pure. */
+  predict?(at: any): any;
   send(): Promise<A>;
   apply(answer: A): R | Promise<R>;
   /** `send` threw: gives a result all the same, or throws what the caller gets. */
@@ -20,6 +22,8 @@ export interface Command<S, R, N extends Reason = never> {
   readonly lock?: string;
   /** Checks the call against a state. Pure: it can be asked more than once, and only what it gives at its turn is sent. */
   plan(at: S): Step<R> | N;
+  /** Told once, when it is decided how the call ends: before the next `publish`, and before its caller hears of it. */
+  over?(result: R | Reason | undefined, error?: unknown): void;
 }
 
 export interface QueueHost<S> {
@@ -33,15 +37,21 @@ export interface QueueHost<S> {
   publish(): void;
 }
 
-interface Entry {
-  readonly lock: string | undefined;
+interface Entry<S> {
+  readonly command: Command<S, any, Reason>;
   /** Does the call. Gives what tells its caller, and never throws. */
   readonly turn: () => Promise<() => void>;
+  isShown?: boolean;
+  /** Decided before its turn: it is not sent. */
+  refused?: Reason;
 }
+
+const NOT_SENT: Reason = { code: 'not_sent', message: 'This was not sent, because a call before it did not get through.' };
 
 export class CommandQueue<S> {
   /** In order; the first is the one on its way. */
-  private readonly entries: Entry[] = [];
+  private readonly entries: Entry<S>[] = [];
+  private isCut = false;
 
   constructor(private readonly host: QueueHost<S>) {}
 
@@ -51,39 +61,72 @@ export class CommandQueue<S> {
   }
 
   holds(lock: string): boolean {
-    return this.entries.some(e => e.lock === lock);
+    return this.entries.some(e => e.command.lock === lock);
+  }
+
+  /** The state with what the calls that are not over are expected to do, or only those from an index on. */
+  fold(at: S, from = 0): S {
+    for (const entry of this.entries.slice(from)) {
+      if (entry.refused) continue;
+      const step = entry.command.plan(at);
+      if ('code' in step) {
+        // What was shown and is not any more has to be told now, not at its turn. Then it must not happen later either.
+        if (entry.isShown) this.refuse(entry, step);
+      } else if (step.predict) {
+        at = step.predict(at);
+        entry.isShown = true;
+      }
+    }
+    return at;
+  }
+
+  /** For the call under way, when it cannot get through: those behind it are not sent. */
+  giveUp(): void {
+    this.isCut = true;
   }
 
   /** Runs the command at its turn, which is at once when nothing waits. */
   add<R, N extends Reason = never>(command: Command<S, R, N>): Promise<R | N> {
     return new Promise((resolve, reject) => {
-      const turn = async (): Promise<() => void> => {
-        try {
-          const result = await this.run(command);
-          return () => resolve(result);
-        } catch (e) {
-          return () => reject(e);
-        }
+      const entry: Entry<S> = {
+        command,
+        turn: async () => {
+          try {
+            const result = (entry.refused as N | undefined) ?? (await this.run(command, entry));
+            if (!entry.refused) command.over?.(result); // else it has been told
+            return () => resolve(result);
+          } catch (e) {
+            if (!entry.refused) command.over?.(undefined, e);
+            return () => reject(e);
+          }
+        },
       };
-      this.entries.push({ lock: command.lock, turn });
+      this.entries.push(entry);
       if (this.entries.length === 1) void this.drain();
     });
+  }
+
+  private refuse(entry: Entry<S>, reason: Reason): void {
+    entry.refused = reason;
+    entry.command.over?.(reason);
   }
 
   private async drain(): Promise<void> {
     for (let entry = this.entries[0]; entry; entry = this.entries[0]) {
       const tell = await entry.turn();
       this.entries.shift();
+      if (this.isCut) for (const next of this.entries) if (!next.refused) this.refuse(next, NOT_SENT);
+      this.isCut = false;
       this.host.publish();
       tell();
     }
   }
 
-  private async run<R, N extends Reason>(command: Command<S, R, N>): Promise<R | N> {
+  private async run<R, N extends Reason>(command: Command<S, R, N>, entry: Entry<S>): Promise<R | N> {
     const reading = this.host.refresh();
     if (reading) await reading; // only then: an idle queue sends in the same step as the call
     this.host.assertOpen();
-    const step = command.plan(this.host.confirmed());
+    const step = (entry.refused as N | undefined) ?? command.plan(this.host.confirmed());
     if ('code' in step) return step;
     let answer: unknown;
     try {

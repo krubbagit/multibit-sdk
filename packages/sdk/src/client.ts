@@ -24,6 +24,11 @@ export interface ClientOptions<C extends GameContract> {
    * background and fills `save.peek()`; no call waits for it.
    */
   places?: PlaceLoading;
+  /**
+   * Shows what a call is expected to do at once, before the server answers, and takes it back when it did not happen:
+   * see `save.on('rollback')`. Default: false.
+   */
+  optimistic?: boolean;
 }
 
 export interface Saves<C extends GameContract> {
@@ -51,7 +56,7 @@ export function createClient<const C extends GameContract>(options: ClientOption
   const tokens = createTokenStore(storage, `${prefix}:token`);
   const players = createPlayers(createRemoteHttp({ baseUrl, fetchImpl: options.fetch, tokens }), storage, `${prefix}:guest`, `${prefix}:email`);
   const backend = new RemoteBackend({ baseUrl, fetchImpl: options.fetch, tokens });
-  return { contract: options.contract, players, saves: createSaves(options.contract, backend, players, options.places) };
+  return { contract: options.contract, players, saves: createSaves(options.contract, backend, players, options.places, options.optimistic) };
 }
 
 /** @internal separate from `createClient` so tests can pass a fake backend */
@@ -60,6 +65,7 @@ export function createSaves<C extends GameContract>(
   backend: GameBackend,
   players: Pick<Players, 'resume'>,
   places: PlaceLoading = 'lazy',
+  optimistic = false,
 ): Saves<C> {
   const { gameId } = contract;
   let config: Promise<GameConfig> | undefined;
@@ -96,7 +102,7 @@ export function createSaves<C extends GameContract>(
     if (state.gameConfigId !== gameId) {
       throw new BackendError('precondition', `Save ${state.gameStateId} belongs to another game.`);
     }
-    const save = new Save(backend, contract, rules, state, s => s === current, places);
+    const save = new Save(backend, contract, rules, state, s => s === current, places, optimistic);
     current = save;
     await save.loadPlace();
     if (!isNew) await save.catchUp();
