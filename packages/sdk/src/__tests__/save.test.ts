@@ -19,12 +19,13 @@ interface Options {
   state?: Partial<GameState>;
 }
 
-/** The save split the way the server splits it: rows lying at the place come from their own call. */
+/** The save split the way the server splits it: rows lying at the place, and in a chest there, come from their own call. */
 function world(options: Options = {}) {
   const start = start579({ gold: options.gold });
   options.config?.(start.config);
   const items = [...start.items, ...(options.extra ?? [])];
-  const atPlace = (i: Inventory): boolean => i.parentInvGuid === LOC && i.inventoryGuid !== PLAYER;
+  const lying = new Set(items.filter(i => i.parentInvGuid === LOC && i.inventoryGuid !== PLAYER).map(i => i.inventoryGuid));
+  const atPlace = (i: Inventory): boolean => lying.has(i.inventoryGuid) || lying.has(i.parentInvGuid ?? '');
   const backend = new FakeBackend();
   backend.clockMs = T0;
   const state = sampleState({ gameConfigId: 579, inventory: items.filter(i => !atPlace(i)), ...options.state });
@@ -59,6 +60,21 @@ const timed = (config: GameConfig): WorkflowDef =>
 
 const findResource = (config: GameConfig, level: number): ResourceDef =>
   config.resources.find(r => r.levels.some(l => l.resourceLevelId === level))!;
+
+const CRATE = 90001;
+const SHELF = 90002;
+/** Game 579 has no chest: a Crate with 5 units of space, and a Shelf that is only looked at. */
+function addChests(config: GameConfig): void {
+  const chest = (resourceLevelId: number, name: string, cap: number): ResourceDef => ({
+    resourceId: resourceLevelId,
+    name,
+    rscType: ResourceType.Chest,
+    isUnique: true,
+    meta: { canTx: 1 },
+    levels: [{ resourceLevelId, resourceId: resourceLevelId, level: 1, cap, rscType: ResourceType.Chest, isUnique: true, workflows: [], tags: [] }],
+  });
+  config.resources.push(chest(CRATE, 'Crate', 5), chest(SHELF, 'Shelf', 0));
+}
 
 async function rejection(p: Promise<unknown>): Promise<BackendError> {
   const e = await p.then(() => undefined, (x: unknown) => x);
@@ -294,6 +310,34 @@ describe('run', () => {
     expect((await save.run('sawmill.produce')).reason?.code).toBe('target_missing');
     expect((await save.run('wood.buy', { target: 'nope' })).reason?.code).toBe('target_missing');
     expect(w.backend.calls).not.toContain('startProcess');
+  });
+
+  describe('with the same thing in a chest', () => {
+    const crate = inv({ inventoryGuid: 'crate', resourceLevelId: CRATE, rscType: ResourceType.Chest, parentInvGuid: LOC });
+    const inCrate = inv({ inventoryGuid: 'crate-lumber', resourceLevelId: L579.lumber, quantity: 9, parentInvGuid: 'crate' });
+    const bagLumber = inv({ resourceLevelId: L579.lumber, quantity: 6, parentInvGuid: PLAYER });
+    /** An action on lumber, which has none in this game. The contract knows it as `wood.sell`. */
+    const usable = (config: GameConfig): void => {
+      addChests(config);
+      Object.assign(findWorkflow(config, L579.wood, WorkflowType.Sell), { resourceLevelId: L579.lumber, workflowType: WorkflowType.Open, specs: [] });
+    };
+
+    it('uses the one the player carries', async () => {
+      const w = world({ config: usable, extra: [crate, inCrate, bagLumber] });
+      const save = await w.saves.new();
+      expect(save.available().find(a => a.action === 'wood.sell')?.max).toBe(bagLumber.quantity);
+      expect((await save.run('wood.sell')).status).toBe('awarded');
+      expect(argsOf(w.backend, 'startProcess')).toMatchObject([{ targetInvGuid: bagLumber.inventoryGuid }]);
+    });
+
+    it('never reaches into the chest', async () => {
+      const w = world({ config: usable, extra: [crate, inCrate] });
+      const save = await w.saves.new();
+      expect(save.available().map(a => a.action)).not.toContain('wood.sell');
+      expect((await save.run('wood.sell')).reason?.code).toBe('target_missing');
+      expect((await save.run('wood.sell', { target: 'crate-lumber' })).reason?.code).toBe('target_missing');
+      expect(w.backend.calls).not.toContain('startProcess');
+    });
   });
 
   it('a harvest sends the gear that can do it', async () => {

@@ -642,7 +642,10 @@ export class Save<C extends GameContract> {
     // A turned-in quest and a beaten foe stay as rows. They are over.
     const once = workflow.workflowType === WorkflowType.Complete || workflow.workflowType === WorkflowType.Attack;
     const over = (i: Inventory): boolean => once && i.status === EntityStatus.Completed;
-    return this.store.rows(i => ofLevel(i) && !i.inShop && !over(i)).sort((a, b) => rank(a) - rank(b));
+    // What is in a chest has to be taken out first. The server would use it up where it lies.
+    const inReach = ({ parentInvGuid: at }: Inventory): boolean =>
+      at === undefined || at === view.playerCharInvGuid || at === view.locationInvGuid;
+    return this.store.rows(i => ofLevel(i) && inReach(i) && !i.inShop && !over(i)).sort((a, b) => rank(a) - rank(b));
   }
 
   private async collectOnce(processId: Guid): Promise<ActionResult<C>> {
