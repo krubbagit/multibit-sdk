@@ -146,6 +146,40 @@ describe('when it is sent', () => {
     expect(bodies()).toEqual([{ clientData: 1 }, { clientData: 2 }, { clientData: 1 }]);
   });
 
+  it('set back to what was saved after the answer to another value was lost: the server can have that one, so it is sent again', async () => {
+    const { control, data, bodies } = make();
+    data(1);
+    await seconds(6);
+    control.fails.push(offline());
+    data(2);
+    await seconds(0);
+    data(1);
+    await seconds(30);
+    expect(bodies()).toEqual([{ clientData: 1 }, { clientData: 2 }, { clientData: 1 }]);
+  });
+
+  it('the clock of the computer is set back an hour: the next one waits 5 seconds all the same', async () => {
+    const { data, bodies } = make();
+    data(1);
+    await seconds(1);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    data(2);
+    await seconds(5);
+    expect(bodies()).toEqual([{ clientData: 1 }, { clientData: 2 }]);
+  });
+
+  it('the 2 seconds also count when the player walked on while the last position was on its way', async () => {
+    const { control, host, stand, answer, times } = make();
+    control.isAuto = false;
+    stand(1);
+    await seconds(0);
+    host.place = 2;
+    stand(2);
+    answer(0, { positionSaved: true });
+    await seconds(10);
+    expect(times()).toEqual([0, 2]);
+  });
+
   it('a position in another place does not wait 5 seconds, but 2', async () => {
     const { host, stand, times } = make();
     stand(1);
@@ -271,6 +305,60 @@ describe('the page is hidden', () => {
     expect(bodies().length).toBe(3);
   });
 
+  it.each([[0, 1], [1, 0]])('beside one on its way with the same: both leave the same behind, so that is saved (%i, %i)', async (first, second) => {
+    const p = page();
+    const { control, data, stand, answer, bodies } = make();
+    control.isAuto = false;
+    data(1);
+    stand(1);
+    await seconds(0);
+    p.hide();
+    answer(first);
+    await seconds(10);
+    answer(second);
+    await seconds(60);
+    expect(bodies()).toEqual(Array(2).fill({ position: { at: 1, n: 1 }, clientData: 1 }));
+  });
+
+  it.each([
+    [[1, 2, 1], [0, 1, 2]], [[1, 2, 1], [2, 1, 0]], [[1, 2, 1], [1, 2, 0]], [[1, 1, 2], [0, 1, 2]], [[1, 1, 2], [2, 0, 1]], [[1, 2, 3], [2, 0, 1]],
+  ])('three at once, %j, answered in the order %j: the newest goes once more after all', async (values, order) => {
+    const p = page();
+    const { control, data, answer, bodies } = make();
+    control.isAuto = false;
+    data(values[0]);
+    await seconds(0);
+    for (const value of values.slice(1)) {
+      data(value);
+      p.hide();
+    }
+    for (const i of order) {
+      expect(bodies().length).toBe(3);
+      answer(i);
+      await seconds(1);
+    }
+    await seconds(10);
+    expect(bodies()).toEqual([...values, values[2]].map(clientData => ({ clientData })));
+  });
+
+  it('the same twice, the first is answered, then another value: it goes once more after both', async () => {
+    const p = page();
+    const { control, data, answer, bodies } = make();
+    control.isAuto = false;
+    data(1);
+    await seconds(0);
+    p.hide();
+    answer(0);
+    await seconds(0);
+    data(2);
+    p.hide();
+    answer(2);
+    await seconds(10);
+    answer(1);
+    await seconds(10);
+    expect(bodies()).toEqual([1, 1, 2, 2].map(clientData => ({ clientData })));
+  });
+
   it('a position that was not saved because the entry was unanswered goes again when it is', async () => {
     const p = page();
     const { keeper, host, stand, bodies } = make();
@@ -310,9 +398,19 @@ describe('the answer', () => {
     expect(bodies()[2]).toEqual({ clientData: 29 });
   });
 
+  it('an answer that fails after a long time: the pause begins with the failure', async () => {
+    const { control, data, open, times } = make();
+    control.isAuto = false;
+    data(1);
+    await seconds(20);
+    open[0].reject(offline());
+    await seconds(20);
+    expect(times()).toEqual([0, 30]);
+  });
+
   it.each(['save_not_found', undefined])('there is no such save or route (%s): silent for good', async code => {
     const p = page();
-    const { control, data, sent } = make();
+    const { keeper, control, data, sent } = make();
     control.fails.push(code ? refused(code) : new BackendError('not-found', 'x', { status: 404 }));
     data(1);
     expect(p.listeners()).toEqual(['visibilitychange', 'pagehide']);
@@ -322,6 +420,7 @@ describe('the answer', () => {
     await seconds(100);
     expect([sent.length, vi.getTimerCount()]).toEqual([1, 0]);
     expect(p.listeners()).toEqual([]);
+    expect(keeper.get('clientData')).toBe(2);
   });
 
   it('405 is an engine without the route too', async () => {
@@ -392,6 +491,17 @@ describe('the answer', () => {
     expect(bodies().length).toBe(2);
   });
 
+  it('nor when the player has walked on by the answer: then it tells nothing about where they are', async () => {
+    const { host, control, stand, answer } = make();
+    control.isAuto = false;
+    stand(1);
+    await seconds(0);
+    host.place = 2;
+    answer(0, { positionSaved: false });
+    await seconds(10);
+    expect(host.moved).toBe(0);
+  });
+
   it('but not when a call was under way then, or is by now', async () => {
     for (const [before, after] of [[1, 0], [0, 1]]) {
       const { host, control, stand, answer, bodies } = make();
@@ -439,6 +549,35 @@ describe('closing', () => {
       await seconds(isAnswered ? 0 : 0.1);
       expect(isOver).toBe(true);
     }
+  });
+
+  it('beside one on its way with the same: two requests, and no third to wait for', async () => {
+    const { keeper, control, data, answer, bodies } = make();
+    control.isAuto = false;
+    data(1);
+    await seconds(0);
+    let isOver = false;
+    void keeper.close()!.then(() => (isOver = true));
+    answer(0);
+    answer(1);
+    await seconds(0);
+    expect([bodies(), isOver]).toEqual([[{ clientData: 1 }, { clientData: 1 }], true]);
+  });
+
+  it('what is set while it waits goes too, once', async () => {
+    const { keeper, control, data, answer, bodies } = make();
+    control.isAuto = false;
+    data(1);
+    const over = keeper.close();
+    data(2);
+    answer(0);
+    await seconds(0);
+    expect(bodies()).toEqual([{ clientData: 1 }, { clientData: 2 }]);
+    answer(1);
+    await over;
+    data(3);
+    await seconds(60);
+    expect([bodies().length, keeper.get('clientData'), vi.getTimerCount()]).toEqual([2, 3, 0]);
   });
 
   it('beside one on its way: the newest goes once more, but not when it is too late', async () => {
@@ -489,6 +628,13 @@ describe('client data as text', () => {
     expect(() => clientText({ a: nested(32) })).toThrow(BackendError);
     expect(() => clientText(nested(5000))).toThrow(BackendError);
     expect([clientText(null), clientText('[[['), clientText({ a: undefined, b: new Date(0) })]).toEqual(['null', '"[[["', '{"b":"1970-01-01T00:00:00.000Z"}']);
+  });
+
+  it('is not half a character, which the server refuses; a backslash and whole ones are fine', () => {
+    for (const value of ['Zoe\u{1F600}'.slice(0, 4), { a: ['\ude00'] }, { ['\ud83d']: 1 }, '\\\ud83d']) {
+      expect(() => clientText(value)).toThrow(expect.objectContaining({ kind: 'precondition' }));
+    }
+    for (const value of ['Zoe\u{1F600}', '\\ud83d', '\\\\ud83d', '\n\\ud83d', { '\\ud83d': '"\\' }]) expect(JSON.parse(clientText(value))).toEqual(value);
   });
 
   it('is not what JSON cannot say', () => {

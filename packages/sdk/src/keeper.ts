@@ -57,8 +57,10 @@ export function createKeeper(host: KeeperHost, loaded: { readonly [name in PartN
   let parts = Object.values(known);
   /** How many requests are on their way. */
   let flying = 0;
-  /** Two were on their way at once, so the order in which the server got them is not known. */
+  /** Two that differ were on their way at once, and the order in which the server got them is not known. */
   let isOverlap = false;
+  /** What was sent last. */
+  let newest = '';
   /** Failures one after another. */
   let fails = 0;
   /** When the last one was sent, or failed. */
@@ -115,7 +117,8 @@ export function createKeeper(host: KeeperHost, loaded: { readonly [name in PartN
     const sent = list.map(part => ({ ...part, part }));
     for (const part of list) part.done = undefined; // until the answer the server can have this or what was there before
     const wasIdle = host.isIdle();
-    if (flying++ > 0) isOverlap = true;
+    if (flying++ > 0 && body !== newest) isOverlap = true;
+    newest = body;
     atMs = Date.now();
     /** Those to send at once: what the server refused was not about them. */
     let rest: readonly Part[] = [];
@@ -171,8 +174,8 @@ export function createKeeper(host: KeeperHost, loaded: { readonly [name in PartN
     // The first value is always sent, also when it was loaded: with that the browser has asked whether it may, which page
     // hide cannot wait for.
     set(name, text, node) {
+      Object.assign(known[name], { text, node }); // also when it is not saved any more: `get` gives it
       if (isOver) return;
-      Object.assign(known[name], { text, node });
       listen('addEventListener');
       plan();
     },
@@ -204,7 +207,8 @@ const isDeeper = (value: unknown, levels: number): boolean =>
 
 /**
  * The data as JSON, or throws when it is over the limits of the server: 16,384 bytes in UTF-8, 32 levels. `NaN` would come
- * back as null, which no default of the page replaces, so it is a mistake too.
+ * back as null, which no default of the page replaces, so it is a mistake too. The server refuses half a character, as a
+ * cut in the middle of an emoji leaves one.
  */
 export function clientText(data: unknown): string {
   try {
@@ -212,9 +216,11 @@ export function clientText(data: unknown): string {
       if (typeof value === 'number' && !isFinite(value)) throw value;
       return value;
     });
+    // JSON writes such a half as `\ud83d`; the text `\ud83d` itself has two backslashes there.
+    if (text.replace(/\\\\/g, '').includes('\\ud')) throw text;
     if (new TextEncoder().encode(text).length <= 16_384 && !isDeeper(JSON.parse(text), 32)) return text;
   } catch {
     // said below
   }
-  throw new BackendError('precondition', 'Client data must be JSON of up to 16 KB and 32 levels, without NaN.');
+  throw new BackendError('precondition', 'Client data must be JSON of up to 16 KB and 32 levels, without NaN or half a character.');
 }
