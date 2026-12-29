@@ -122,6 +122,8 @@ setInterval(() => {
 | `save.pickUp(item)` / `save.drop(item)` | Takes something lying at the place into the bag, or leaves something from the bag there. Items that allow it have `canPickUp` / `canDrop` in `inventory.list`. `{ quantity }` moves part of a stack. |
 | `save.put(item, chest)` / `save.take(item)` | Stores something from the bag in a chest, or takes something out of one. Both take `{ quantity }`. See Chests. |
 | `save.inventory.contents(chest)` | What is in a chest at the place or in the bag. Makes no request. |
+| `save.slots()` | Where the player's character can wear things: `worn`, `count` and what in the bag `fits`. Makes no request. See Equipment. |
+| `save.equip(item, slot?)` / `save.unequip(item)` | Puts something from the bag on, or takes it off. |
 | `save.collect(processId)` | Finishes an action whose time is up. |
 | `save.endTurn()` | Ends the turn in a turn-based game. |
 | `save.player` | The player's character: `level` and `stats` (`{ health: { value, max } }`). See Stats. |
@@ -158,8 +160,8 @@ Good to know:
 
 ## Several calls at once
 
-The SDK sends one call at a time and in the order you made them: `run`, `travel`, `pickUp`, `drop`, `put`, `take`, `collect`,
-`endTurn`, `foeTurn` and `catchUp`. The next one is sent when the answer to the last one is in `save`. So you need not
+The SDK sends one call at a time and in the order you made them: `run`, `travel`, `pickUp`, `drop`, `put`, `take`, `equip`,
+`unequip`, `collect`, `endTurn`, `foeTurn` and `catchUp`. The next one is sent when the answer to the last one is in `save`. So you need not
 `await` one call before you make the next, and counts are right however slow an answer is. What to know:
 
 - **A call is checked twice:** when you make it, and again at its turn. One that no longer works by then is `failed` with
@@ -211,8 +213,8 @@ function eachSecond() {
 
 (`scene`, `hud` and `offline` are yours; `Item` is a type of the SDK.)
 
-**What is shown early:** what `pickUp`, `drop`, `put` and `take` move, the timer of an action that takes time, and what a
-`Craft` action uses up. All of that has `pending: true` until the answer. **What is not:** what an action gives, prices, stats,
+**What is shown early:** what `pickUp`, `drop`, `put` and `take` move, which slot `equip` and `unequip` leave a thing in, the timer of an action that takes time, and what a
+`Craft` action uses up. All of that has `pending: true` until the answer. **What is not:** what an action gives, prices, stats and their limits,
 fights and where a trip leads. They come with the answer, so to use what an action makes, `await` it. Never add your own guess.
 
 **When a call did not happen**, `rollback` is told once, with the `call`, its `subject` (the action key or item id you gave) and
@@ -228,9 +230,9 @@ Two codes of a `rollback` to know:
 - `place_changed`: the player is somewhere else by the turn of the call, so the thing you dropped is back in the bag.
 - `unconfirmed`: an answer was lost, or the server failed while saving a move, and **it is not known whether the call happened**. Show the message and let the player look.
   Never send the call again by yourself: it could happen twice. The promise is `failed` with this code, or throws an error that has it
-  as its `code`.
+  as its `code`. Only `equip` and `unequip` are safe to make again: see [Equipment](#equipment).
 
-**When the connection is bad**, a `run` or a move is sent again after 1, 2, 4, 8 and 16 seconds, also when the save is busy. Nothing
+**When the connection is bad**, a `run`, a move, an `equip` or an `unequip` is sent again after 1, 2, 4, 8 and 16 seconds, also when the save is busy. Nothing
 can happen twice by that. When the last attempt fails too, or the player is signed out, that call throws, and those that wait are `failed` with
 `not_sent`. Those that give a list (`endTurn`, `foeTurn`, `catchUp`) throw `unreachable` instead. `collect`, `endTurn`, `foeTurn`
 and `catchUp` themselves are not sent again.
@@ -239,7 +241,7 @@ Also good to know:
 
 - **Ids.** A new stack has an id of its own until the server gives it one. The old id keeps working in every call for as long as
   the save is open. `renamed` tells `change` which id took its place; that can be a stack that was there already.
-- **Promises** still resolve with the server's result. You may forget those of `run`, `travel` and the four moves: a failure is told
+- **Promises** still resolve with the server's result. You may forget those of `run`, `travel`, the four moves, `equip` and `unequip`: a failure is told
   by `rollback`. Only a mistake in the call itself, such as an unknown action, is reported as unhandled. Catch the errors of the others.
 - **Timers** run from the call. The start the server gives replaces that, so a timer can jump back a little. `collect` on one that is
   still `pending` waits for its start, and is `failed` with `target_missing` when that was refused.
@@ -283,12 +285,97 @@ puts it and never send it anywhere else.
 `save.player.stats` has every number of the player's character with its limit: `const { value, max } = save.player!.stats!.air!`.
 `max` counts what items add to it. When some do, `base` is the limit without them and `sources` lists them, each with `id`, `key`,
 `name` and `value`: 90 and `[{ name: 'Air tank', value: 60, ... }]` for a `max` of 150. Both are left out when nothing changes the
-limit. Read `max` again after each call, and never add up the sources yourself. `save.inventory.stat('air')` is the value alone.
+limit. Read `max` again after each call, and never add up the sources yourself. What the player wears or carries changes it: see
+[Equipment](#equipment). `save.inventory.stat('air')` is the value alone.
 
 `contract.stats` also lists the numbers that only items and foes have, such as the durability of a tool. Those have `itemOnly: true`:
 leave them out when you draw the player's bars from the contract. A contract made with an older version of the SDK has none of them.
 When you make it again, the `stats` of items and foes get more keys, and `result.stats` gets entries for them (such as -1 durability),
 so look at `of` to see whose stat changed. The keys of the player's own stats stay as they were.
+
+## Equipment
+
+A character can have slots, such as one for an air tank, and an item in the bag can fit one. `save.slots()` lists them, and each
+item tells by itself: `slot` (`{ key, name }`) while it is worn, `canEquip` when it could be put on.
+
+```ts
+const tank = save.inventory.list().find(i => i.key === 'airTank' && i.canEquip);
+if (tank) {
+  const result = await save.equip(tank);              // or save.equip(tank, 'tank'), when it fits several slots
+  if (result.status === 'failed') say(result.reason!.message);  // code 'slot_full': "That slot is full. ..."
+  else say(`Air: up to ${save.player!.stats!.air!.max}`);       // the result itself lists no changes
+}
+
+for (const slot of save.slots()) {
+  drawSlot(slot.name, slot.worn, slot.worn.length < slot.count ? slot.fits : []);
+}
+
+async function swap(on: Item<typeof contract>, off: Item<typeof contract>) {
+  const done = await save.unequip(off);               // wait for it: the slot has to be free
+  return done.status === 'failed' ? done : save.equip(on);
+}
+```
+
+(`say` and `drawSlot` are yours; `Item` is a type of the SDK.)
+
+- **A full slot is refused, never swapped.** Take the old thing off first, as `swap` does. Without `optimistic` you must `await` the
+  `unequip` before the `equip`, which is `slot_full` at once otherwise. With [`optimistic`](#showing-results-at-once) you can
+  make both calls on one line. A stat is lowered to the smaller limit in between.
+- **Without a slot name** it goes into the first free slot that it fits. The names are in `contract.slots`; a contract made with an
+  older version of the SDK has none. `equip(item)` works with it, and `key` is undefined.
+- **What it does** is in `save.player.stats` after the call: see [Stats](#stats). `changes` and `stats` of the result are empty.
+- **Still in the bag.** What is worn is in `inventory.list()` and `count` too. Moving it out of the bag takes it off. Something that lies
+  at the place or in a chest has to be picked up or taken out first.
+- Something without a slot can change a limit as well, just by being carried.
+- Only the player's own character can be dressed, not one that goes along.
+
+| `reason.code` | When |
+|---|---|
+| `slot_full` | Every slot it could go in is taken. |
+| `item_does_not_fit` | Not in this slot, or in none at all. |
+| `no_such_slot` | The character does not have that slot, or not yet at its level. |
+| `already_equipped` / `not_equipped` | It is on already / it is not on. |
+| `target_missing` | It is not in the bag. |
+| `equip_refused` | The server refused it for another reason. Treat a code you do not know like this one: show `reason.message`. |
+
+**When the answer was lost** (`unconfirmed`), `equip` and `unequip` are safe to make again, unlike a `run` or a move: they say how it
+should be. `already_equipped` or `not_equipped` then means that it had happened. In rare cases a request that was held up in the network
+arrives late: it undoes a call made after it, and a late `unequip` lowers the stat to the smaller limit. The page shows that when the
+save is next read.
+
+### A countdown of your own
+
+In a game that draws every frame, air that runs out is best counted by the page. The server is not told, so keep your own number,
+and take only the limit from `save`:
+
+```ts
+let { value: air, max } = save.player!.stats!.air!;       // the page's own number from here on
+
+save.on('change', () => {                                 // after equip, unequip, drop, a sale, a level-up
+  max = save.player!.stats!.air!.max;
+  air = Math.min(air, max);                               // taking the tank off costs what no longer fits
+});
+
+function breathe(seconds: number) {                       // every frame; makes no request
+  air = Math.max(0, air - seconds * leak);
+  drawAir(air / max);
+}
+
+async function refill() {
+  const result = await save.run('pump.refill');           // wait for it
+  if (result.status === 'awarded') air = max;
+}
+```
+
+(`leak` and `drawAir` are yours.)
+
+- Putting a tank on raises `max` and gives no air. Never copy `stats.air.value` into `air` later on: it is the server's number, which
+  does not follow your countdown.
+- The server can believe that the tank is full while yours is nearly empty. The refill is `awarded` then and reports no change in
+  `stats`, so go by the `status`. One that takes time is `active` first: fill up when `collect` gives `awarded`.
+- This works for an action that fills up completely. One that gives a part cannot be shown right in this version.
+- After a reload of the page the countdown starts again at the server's number.
+- After a lost answer the new `max` can come one call later, if the save could not be read again at once.
 
 ## Fights
 
@@ -409,14 +496,14 @@ A refusal (not enough gold, on cooldown, server says no) is a normal result: `st
 | `precondition` | A mistake in the calling code: unknown action, bad quantity, a save that is no longer open. |
 
 **When the error has the `code` `unconfirmed`, it is not known whether the call happened:** it was sent and its answer was lost
-(`unreachable`, `server`, `invalid-response`), or the server failed while saving a move. The save has been read again, or is before
+(`unreachable`, `server`, `invalid-response`), or the server failed while saving a move or a change of slot. The save has been read again, or is before
 its next use, so draw and look there first. Do not make the call again by yourself: a `run` could be paid twice, and a
-`pickUp` of 2 could move 4. One of these three without that code comes from signing in or opening a save, or from reading the save before
+`pickUp` of 2 could move 4. Only `equip` and `unequip` are safe to make again. One of these three without that code comes from signing in or opening a save, or from reading the save before
 a call was sent. That can be tried again.
 
 ## Not in this version
 
-Travel by clicking a map, equipping gear, playing stories and dialogs (you get their documents), sounds, sign-in with a
+Travel by clicking a map, dressing other characters than the player's, playing stories and dialogs (you get their documents), sounds, sign-in with a
 password or a social account, merging a guest's saves into an existing account, and live updates from the server.
 
 `@multibit/sdk/rules` exports the pure rule functions behind `run` and `available`, for tools and tests.

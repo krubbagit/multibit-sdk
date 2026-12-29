@@ -7,7 +7,7 @@ What you end up with: three files in your game's folder and about 100 lines of y
 
 ```
 your-game/
-  lib/multibit.global.js           the SDK, one file, no dependencies (about 20 kB gzip)
+  lib/multibit.global.js           the SDK, one file, no dependencies (about 22 kB gzip)
   lib/multibit.sdk.version.txt     which SDK commit that file was built from
   multibit.contract.json           your game's rules by name: resources, actions, places
   index.html                       <script src="./lib/multibit.global.js"></script> before your own script
@@ -23,7 +23,8 @@ MultiBit game (in the editor, or by asking an AI that has the MultiBit tools). K
 - Timed actions, turns (`save.endTurn()`), and travel with navigation items.
 - Picking up what lies at a place and dropping it again (`save.pickUp`, `save.drop`).
 - Chests: storing things in them and taking things out (`save.put`, `save.take`).
-- Not yet: travel by clicking a map, playing a story, equipping gear.
+- Equipment: slots of the player's character, and things worn in them that raise a limit (`save.slots`, `save.equip`, `save.unequip`).
+- Not yet: travel by clicking a map, playing a story, equipping other characters.
 
 Then set the game to **Direct Link** (or higher). A Draft game cannot be read by the contract generator or by guests.
 
@@ -146,7 +147,8 @@ A refusal is a normal result: `status: 'failed'` and a `reason` with a `code` an
 | `target_missing` | The thing the action runs on is not at this place or in the bag | |
 | `in_progress` | The same action on the same thing is still being sent | "Already in progress." |
 | `not_sent`, `queue_full` | Only with `optimistic`: a call before it did not get through; 50 calls wait already | |
-| `unconfirmed` | An answer was lost, and it is not known whether the call happened. Without `optimistic` it is the `code` of a thrown error. Look at the numbers first; do not send it again by yourself | "The connection was lost, so it is not known whether this happened." |
+| `unconfirmed` | An answer was lost, and it is not known whether the call happened. Without `optimistic` it is the `code` of a thrown error. Look at the numbers first; do not send it again by yourself, except an `equip` or `unequip` | "The connection was lost, so it is not known whether this happened." |
+| `slot_full`, `item_does_not_fit`, `no_such_slot`, `already_equipped`, `not_equipped` | Only from `save.equip` and `save.unequip`. A full slot is not swapped: `await save.unequip(old)` first | "That slot is full. Take something off first." |
 | `place_changed` | A `drop` or a build made during a trip: the player is somewhere else by its turn. Nothing is sent | "You are somewhere else now." |
 | `quantity_out_of_range` | `quantity` is more than the target holds | "Only 1 at a time here." |
 | `nothing_done` | The server did nothing: the page's numbers were out of date (the player spent the money in another tab). The save is read again before the next call; call `save.catchUp()` to show the true numbers at once | "Produced 0 of 1 — not enough inputs." |

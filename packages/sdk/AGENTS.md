@@ -21,7 +21,8 @@ For AI coding agents. The README has the full example and the table of calls.
   and move them over with `renamed` from the `change` listener. What an action gives is not shown early: `await` it before using it.
   See "Showing results at once" in the README.
 - A reason or error with code `unconfirmed` means nobody knows whether the call happened: its answer was lost, also without `optimistic`. Show its
-  message and draw `save`, which is read again; never repeat the call automatically, it could happen twice.
+  message and draw `save`, which is read again; never repeat the call automatically, it could happen twice. The exceptions are
+  `save.equip` and `save.unequip`: they can be made again.
 - While `save.processes` is not empty, draw every second. Collect a process with `due && !needsCollect` at once,
   and give the player a button when `due && needsCollect`.
 - To move the player, draw a button for each entry of `save.navs()` and call `save.travel(entry)`. Never make up a
@@ -41,7 +42,11 @@ For AI coding agents. The README has the full example and the table of calls.
 - For each item with `chest` (at the place or in the bag), draw `save.inventory.contents(item)` with a Take button (`save.take(it)`) on what
   has `canTake`, and a Put button (`save.put(it, chest)`) on bag items with `canPut`. When the contract has an `Open` action on that chest, run it
   first and show the contents after `awarded`. Something in a chest must be taken before `save.run` can use it.
+- When `save.slots()` is not empty, draw each slot with what is `worn` (button: `save.unequip(it)`) and what `fits` (button: `save.equip(it)`).
+  A full slot is not swapped: `await save.unequip(old)`, then `save.equip(item)`. Never add up bonuses yourself: read `max` in
+  `save.player.stats` after the call. The result of an equip has no `changes`. Show `reason.message` for any code, also an unknown one.
+- For a number the page counts down itself, such as air, follow "A countdown of your own" in the README.
 - The SDK sends one call at a time, in order, so a "take all" button can start every `take` at once. `await` a call only when the next one
   needs what it brings, and catch the errors of each. Show all of `changes`: a move can set off a reward.
-- Not available: travel by map, equipping gear, playing stories (you get names and raw documents), sounds, password or social sign-in. Do not fake them; tell the user.
+- Not available: travel by map, equipping companions, playing stories (you get names and raw documents), sounds, password or social sign-in. Do not fake them; tell the user.
 - Develop on `http://localhost:5173`. Other addresses are blocked by the API until the server allows them.
