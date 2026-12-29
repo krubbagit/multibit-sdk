@@ -33,5 +33,6 @@ For AI coding agents. The README has the full example and the table of calls.
 - For each item with `chest` (at the place or in the bag), draw `save.inventory.contents(item)` with a Take button (`save.take(it)`) on what
   has `canTake`, and a Put button (`save.put(it, chest)`) on bag items with `canPut`. When the contract has an `Open` action on that chest, run it
   first and show the contents after `awarded`. Something in a chest must be taken before `save.run` can use it.
+- `await` each `pickUp`, `drop`, `put` and `take` before the next, also in a "take all" button. Show all of `changes`: a move can set off a reward.
 - Not available: travel by map, equipping gear, playing stories (you get names and raw documents), sounds, password or social sign-in. Do not fake them; tell the user.
 - Develop on `http://localhost:5173`. Other addresses are blocked by the API until the server allows them.

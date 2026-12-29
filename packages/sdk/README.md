@@ -224,7 +224,10 @@ if (chest) {
 - What is in a chest is not in `list` or `count`, and no action can use it: `take` it first.
 - A chest can be picked up only when it is empty. One that lies in another chest stays there.
 - Moving part of a stack, or onto another stack, changes ids. Read `contents` and `list` again after each call.
-- `changes` tells what the bag gained or lost.
+- Wait for each move before the next: `await` it, and do not start several at once.
+- A unique thing always moves whole; `quantity` is for stacks.
+- `changes` tells what the bag gained or lost. A `take` or `pickUp` can also set something off in the game, such as a reward:
+  that is in `changes` too, with `at: 'place'` for what came to the place. A thing that is used up at once is not listed.
 
 ## Travel
 
