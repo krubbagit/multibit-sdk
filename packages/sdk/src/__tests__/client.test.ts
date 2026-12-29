@@ -305,6 +305,33 @@ describe('one session, one open save', () => {
     expect(booked(s)).toEqual(bookedOn(2));
   });
 
+  it.each([
+    ['has a save', () => data(1)],
+    ['has none', () => jsonResponse(200, {})],
+  ])('latestOrNew() and then new() at once opens the new one, when the player %s', async (_, latest) => {
+    let made = 1;
+    const slow = deferred<void>();
+    const s = server({
+      'GET /GameState/latestForGame/579': () => slow.promise.then(latest),
+      'GET /GameState/1': () => data(wireSave(1)),
+      'POST /GameState': () => data(wireSave(++made)),
+      'GET /Processes/updateProcesses': () => data([]),
+      'POST /Processes': start,
+    });
+    const client = connect(s);
+    await client.players.guest();
+    const older = client.saves.latestOrNew().catch((e: unknown) => e);
+    const newer = client.saves.new();
+    await settle();
+    slow.resolve();
+    expect(await older).toMatchObject({ kind: 'precondition' });
+    const save = await newer;
+    expect(save.id).toBe(2);
+    expect((await save.run('wood.buy')).status).toBe('awarded');
+    expect(booked(s)).toEqual(bookedOn(2));
+    expect(s.routes().filter(r => r === 'GET /GameState/1' || r === 'POST /GameState')).toEqual(['POST /GameState']);
+  });
+
   describe('an older opening whose session the server does not accept', () => {
     async function slow(first: 'GET /GameState/1' | 'GET /GameState/latestForGame/579') {
       const refusal = deferred<Response>();

@@ -92,13 +92,22 @@ export function createSaves<C extends GameContract>(
     }
   }
 
-  async function open(read: () => Promise<GameState>, isNew: boolean): Promise<Save<C>> {
-    const rules = await readConfig();
-    current = undefined; // from here on the session may point at the new save
+  /** Of several openings the one asked for last wins, so take this at the call. `check` throws once there is a newer one. */
+  function begin() {
     const opening = ++openings;
     const isNewest = (): boolean => opening === openings;
+    const check = (): void => {
+      if (!isNewest()) throw new BackendError('precondition', 'Another save was opened after this one.');
+    };
+    return { isNewest, check };
+  }
+
+  async function open(read: () => Promise<GameState>, isNew: boolean, { isNewest, check } = begin()): Promise<Save<C>> {
+    const rules = await readConfig();
+    check();
+    current = undefined; // from here on the session may point at the new save
     const state = await signedIn(read, isNewest);
-    if (!isNewest()) throw new BackendError('precondition', 'Another save was opened after this one.');
+    check();
     if (state.gameConfigId !== gameId) {
       throw new BackendError('precondition', `Save ${state.gameStateId} belongs to another game.`);
     }
@@ -110,15 +119,16 @@ export function createSaves<C extends GameContract>(
     return save;
   }
 
-  const saves: Saves<C> = {
+  return {
     new: options => open(() => backend.newGame(gameId, options), true),
     load: saveId => open(() => backend.loadGame(saveId), false),
     reset: saveId => open(() => backend.resetGame(saveId), true),
     async latestOrNew() {
-      const before = openings;
-      const latest = await signedIn(() => backend.latestGame(gameId), () => before === openings);
-      return latest === undefined ? saves.new() : saves.load(latest);
+      const opening = begin();
+      const latest = await signedIn(() => backend.latestGame(gameId), opening.isNewest);
+      opening.check();
+      const isNew = latest === undefined;
+      return open(() => (isNew ? backend.newGame(gameId) : backend.loadGame(latest)), isNew, opening);
     },
   };
-  return saves;
 }
