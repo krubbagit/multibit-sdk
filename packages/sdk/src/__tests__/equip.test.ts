@@ -523,25 +523,33 @@ describe.each([false, true])('a countdown the page owns (optimistic: %s)', optim
     const w = await open([tankA(), tankB()], optimistic);
     const { save, sent } = w;
     let { value: air, max } = airOf(save);
+    const said: string[] = [];
+    const say = (text: string) => said.push(text);
     save.on('change', () => {
       max = save.player?.stats?.air?.max ?? max;
       air = Math.min(air, max);
     });
     const answered = async <T>(call: Promise<T>): Promise<T> => {
-      if (optimistic) sent[sent.length - 1].ok();
+      if (optimistic && !w.auto.decide) sent[sent.length - 1].ok();
       return call; // nothing in between: the page goes on as soon as the call has ended
     };
     return {
       ...w,
       answered,
+      said,
       gauge: () => [air, max],
       breathe: (seconds: number) => void (air = Math.max(0, air - seconds)),
       equip: (id: string) => answered(save.equip(id)),
       unequip: (id: string) => answered(save.unequip(id)),
       refill: async () => {
-        const result = await answered(save.run('pump.refill'));
-        if (result.status === 'awarded') air = max;
-        return result;
+        try {
+          const result = await answered(save.run('pump.refill'));
+          if (result.status === 'awarded') air = max;
+          else if (result.reason) say(result.reason.message);
+          return result;
+        } catch (e) {
+          return void say((e as Error).message);
+        }
       },
     };
   };
@@ -599,6 +607,29 @@ describe.each([false, true])('a countdown the page owns (optimistic: %s)', optim
     expect([d.gauge(), airOf(d.save).value]).toEqual([[50, 150], 150]);
     expect(await d.refill()).toMatchObject({ status: 'awarded', stats: [] });
     expect(d.gauge()).toEqual([150, 150]);
+  });
+
+  it.each([['ran', true], ['did not run', false]])('a refill whose answer is lost leaves the air alone, and the player can do it again: it %s', async (_, acted) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const d = await dive();
+      await d.equip('a');
+      await d.refill();
+      d.breathe(100);
+      d.sent.length = 0;
+      d.auto.decide = one => one.fail(no('unreachable'), acted);
+      const lost = d.refill();
+      await vi.advanceTimersByTimeAsync(31_000);
+      await lost;
+      expect(d.said).toEqual(['The connection was lost, so it is not known whether this happened.']);
+      expect([d.gauge(), airOf(d.save).value]).toEqual([[50, 150], 150]); // the server was full before: its number tells nothing
+      expect(new Set(d.sent.map(one => (one.req as StartProcessRequest).processGuid)).size).toBe(1); // never a second refill by itself
+      d.auto.decide = one => one.ok();
+      await d.refill();
+      expect(d.gauge()).toEqual([150, 150]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

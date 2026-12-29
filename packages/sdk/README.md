@@ -328,6 +328,9 @@ async function swap(on: Item<typeof contract>, off: Item<typeof contract>) {
   at the place or in a chest has to be picked up or taken out first.
 - Something without a slot can change a limit as well, just by being carried.
 - Only the player's own character can be dressed, not one that goes along.
+- When the server refuses an `equip` or `unequip` (another tab filled the slot), the page still shows the old state until the next call;
+  `save.catchUp()` refreshes it at once. With [`optimistic`](#showing-results-at-once) the save has already been read again when you
+  are told, unless that read failed.
 
 | `reason.code` | When |
 |---|---|
@@ -365,17 +368,25 @@ function breathe(seconds: number) {                       // every frame; makes 
 }
 
 async function refill() {
-  const result = await save.run('pump.refill');           // wait for it
-  if (result.status === 'awarded') air = max;
+  try {
+    const result = await save.run('pump.refill');         // wait for it
+    if (result.status === 'awarded') air = max;
+    else if (result.reason) say(result.reason.message);
+  } catch (e) {
+    say((e as Error).message);                            // do not refill again here: see "lost" below
+  }
 }
 ```
 
-(`leak` and `drawAir` are yours.)
+(`leak`, `drawAir` and `say` are yours.)
 
 - Putting a tank on raises `max` and gives no air. Never copy `stats.air.value` into `air` later on: it is the server's number, which
   does not follow your countdown.
 - The server can believe that the tank is full while yours is nearly empty. The refill is `awarded` then and reports no change in
   `stats`, so go by the `status`. One that takes time is `active` first: fill up when `collect` gives `awarded`.
+- When the answer to a refill is lost (`unconfirmed`), it is not known whether the pump ran, and `stats.air.value` cannot tell: the
+  server may have been at its maximum before. Leave `air` as it is, show the message and let the player use the pump again.
+  If a refill costs something, it can be paid twice that way, so show what the player has left of it.
 - This works for an action that fills up completely. One that gives a part cannot be shown right in this version.
 - After a reload of the page the countdown starts again at the server's number.
 - After a lost answer the new `max` can come one call later, if the save could not be read again at once.
