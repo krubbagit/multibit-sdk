@@ -53,6 +53,7 @@ export function mapGameConfig(raw: unknown): GameConfig {
     imgPath: optStr(w.imgPath),
     playerRscLvlId: optNum(w.playerRscLvlId),
     isTurnBased: bool(w.isTurnBased),
+    is3d: bool(w.is3d) || undefined,
     hoursPerTurn: num(w.hoursPerTurn),
     secPerHour: num(w.secPerHour),
     screenWidth: num(w.screenWidth),
@@ -71,10 +72,6 @@ export function mapGameConfig(raw: unknown): GameConfig {
   });
 }
 
-/** Where a row stands. Null, no key, -1 and 0 on either axis all mean that it has no position. */
-const position = ({ x, y }: Wire): { x: number | null; y: number | null } =>
-  num(x) > 0 && num(y) > 0 ? { x: num(x), y: num(y) } : { x: null, y: null };
-
 export function mapInventory(raw: unknown): Inventory {
   const w = requireWire(raw, 'inventory item');
   return compact({
@@ -88,7 +85,12 @@ export function mapInventory(raw: unknown): Inventory {
     assignedToProcessGuid: optStr(w.assignedToProcessGuid),
     name: optStr(w.name),
     imgPath: optStr(w.imgPath),
-    ...position(w),
+    x: optNum(w.x) ?? null,
+    y: optNum(w.y) ?? null,
+    z: optNum(w.z),
+    rot: optNum(w.rot),
+    sc: optNum(w.sc),
+    fx: typeof w.fx === 'boolean' ? w.fx : undefined,
     ord: num(w.ord),
     status: num(w.status, Status.Active) as EntityStatus,
     inShop: bool(w.inShop),
@@ -189,7 +191,10 @@ export function latestServerNow(processes: readonly Process[]): number | undefin
 /** Wire fields of a process that describe one response, not the process: dropped from a PUT body. */
 const RESPONSE_ONLY_FIELDS = ['errMsg', 'errCode', 'warnMsg', 'infoMsg', 'serverNow', 'modifiedProcesses', 'autoProcesses', 'jwtToken'] as const;
 
-/** A request input as a full inventory row with `qtyChg: 0` (the built-in client sends `Inventory[]`; the server echoes it back). */
+/**
+ * A request input as a full inventory row with `qtyChg: 0` (the built-in client sends `Inventory[]`). The server answers
+ * with it as it was sent when it did not change it, and the answer replaces the row that is known: so all of it is sent.
+ */
 function toWireInput(row: Inventory): Wire {
   return compact({
     inventoryGuid: row.inventoryGuid,
@@ -204,6 +209,10 @@ function toWireInput(row: Inventory): Wire {
     imgPath: row.imgPath,
     x: row.x ?? undefined, // no position is no key: a server can refuse null here
     y: row.y ?? undefined,
+    z: row.z,
+    rot: row.rot,
+    sc: row.sc,
+    fx: row.fx,
     ord: row.ord,
     status: row.status,
     inShop: row.inShop,

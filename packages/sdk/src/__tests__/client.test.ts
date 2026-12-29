@@ -212,7 +212,7 @@ describe('the first minute of a front end', () => {
     expect(save.inventory.list('place').map(i => i.id)).toEqual(['dream']);
   });
 
-  it("an engine that writes null where it wrote -1 is no 'change'", async () => {
+  it("an engine that writes null where it wrote -1 is a 'change' once for each row, and shows nothing else", async () => {
     let none: number | null = -1;
     const save1 = () => {
       const w = wireSave(1);
@@ -233,12 +233,16 @@ describe('the first minute of a front end', () => {
     let told = 0;
     save.on('change', () => told++);
     none = null;
+    const before = JSON.stringify(save.inventory.list());
     await save.catchUp(); // the row in an answer
+    await new Promise(resolve => setTimeout(resolve));
+    expect(told).toBe(1);
     expect((await save.run('wood.buy')).status).toBe('failed'); // so the save is read again
     await save.catchUp();
     await new Promise(resolve => setTimeout(resolve));
     expect(s.routes()).toContain('GET /GameState/1');
-    expect(told).toBe(0);
+    expect(told).toBe(2);
+    expect(JSON.stringify(save.inventory.list())).toBe(before);
   });
 
   it('a session the server no longer accepts is renewed once, for the same guest', async () => {

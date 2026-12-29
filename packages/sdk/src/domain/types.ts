@@ -26,6 +26,8 @@ export interface GameConfig {
   imgPath?: string;
   playerRscLvlId?: number;
   isTurnBased: boolean;
+  /** Absent for a 2D game, and on a server that knows no other. */
+  is3d?: true;
   hoursPerTurn: number;
   secPerHour: number;
   screenWidth: number;
@@ -230,9 +232,15 @@ export interface Inventory {
   assignedToProcessGuid?: Guid;
   name?: string;
   imgPath?: string;
-  /** Null on both axes when the row has no position. */
+  /** As the server wrote them, null when it did not. Ask `placementOf` what they mean: that depends on the kind of game. */
   x: number | null;
   y: number | null;
+  z?: number;
+  /** Degrees. */
+  rot?: number;
+  sc?: number;
+  /** Mirrored. */
+  fx?: boolean;
   ord: number;
   status: EntityStatus;
   /** A shop stack: for sale, not the player's to spend or see in the location list. */

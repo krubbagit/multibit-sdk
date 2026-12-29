@@ -441,6 +441,13 @@ describe('startProcess', () => {
     expect(JSON.parse(calls[0].body ?? '').affectedInventory).toStrictEqual([{ ...unplaced, qtyChg: 0 }]);
   });
 
+  it('an input carries its position and its look as they are held, 0 and -1 included', async () => {
+    const { backend, calls } = await makeLoaded(jsonResponse(200, { data: wireProc }));
+    const placed = { ...axeRow, x: 0, y: -1, z: 0.9, rot: 90, sc: 2, fx: true };
+    await backend.startProcess({ ...req, inputs: [{ ...placed, tags: [...axeRow.tags] }] });
+    expect(JSON.parse(calls[0].body ?? '').affectedInventory).toStrictEqual([{ ...placed, qtyChg: 0 }]);
+  });
+
   it('an unmodified echo of a sent input (qtyChg 0, no parent) is dropped from the response changes', async () => {
     const echo = { inventoryGuid: 'axe', resourceLevelId: 43582, quantity: 0, qtyChg: 0, rscType: 3, rscId: 11, lvl: 1, x: 0, y: 0, ord: 0 };
     const modified = { ...axeRow, qtyChg: 0, quantity: 1, assignedToProcessGuid: 'proc-1' };
@@ -786,11 +793,13 @@ describe('endTurn', () => {
 });
 
 describe('inventoryForLocation', () => {
-  it('reads null, no keys, -1 and 0 alike as no position, and a decimal as it is', async () => {
-    const at = [{ x: null, y: null }, {}, { x: -1, y: -1 }, { x: 0, y: 0 }, { x: 7, y: -1 }, { x: 0, y: 7 }, { x: 7 }, { x: null, y: 7 }, { x: 12.5, y: 0.5 }];
+  it('keeps the position and the look as the server wrote them; a missing axis is null', async () => {
+    const at = [{ x: null, y: null }, {}, { x: -1, y: -1 }, { x: 0, y: 0 }, { x: 7 }, { x: 12.5, y: -0.5, z: 0.9, rot: 90, sc: 2, fx: true }];
     const { backend } = make(jsonResponse(200, { data: at.map((xy, i) => ({ inventoryGuid: `i${i}`, resourceLevelId: 1, quantity: 1, ...xy })) }));
     const rows = await backend.inventoryForLocation('loc');
-    expect(rows.map(r => [r.x, r.y])).toEqual([...Array(8).fill([null, null]), [12.5, 0.5]]);
+    expect(rows.map(r => [r.x, r.y])).toEqual([[null, null], [null, null], [-1, -1], [0, 0], [7, null], [12.5, -0.5]]);
+    expect(rows[5]).toMatchObject({ z: 0.9, rot: 90, sc: 2, fx: true });
+    for (const key of ['z', 'rot', 'sc', 'fx']) expect(rows[0]).not.toHaveProperty(key);
   });
 
   it('GETs Inventories/forLocation/{guid} and maps the rows', async () => {

@@ -5,6 +5,7 @@ import { EntityStatus, ProcessType, ResourceType, SpecType, WorkflowType, classi
 import type { GameConfig, GameState, Guid, Inventory, InventoryChange, Process, ResourceTagDef, WorkflowDef } from './domain';
 import { NOT_CARRIED, canEquip, planEquip, planUnequip, predictSlot, slotsOf, wornIn, type ReadySlot } from './equipment';
 import { BackendError, type BackendErrorKind } from './errors';
+import { placementOf, type Placement } from './placement';
 import { Places, type PlaceLoading } from './places';
 import type { GameBackend } from './port';
 import { predictRun, predictTransfer } from './predict';
@@ -60,6 +61,11 @@ export interface Item<C extends GameContract> {
   readonly slot?: Pick<Slot<C>, 'key' | 'name'>;
   /** Set on something in the bag that fits a slot of the player and is not worn. A full slot is still refused. */
   readonly canEquip?: true;
+  /**
+   * Where it stands at the current place. Not set when it has no position there, as with a reward that the game put down
+   * without one, and never for what is carried, worn or in a chest.
+   */
+  readonly placement?: Placement;
   /** For an `<img>`. The image host sends no CORS headers, so a canvas that draws it cannot be read back. */
   readonly imageUrl?: string;
   /** Finished: a quest stage that was turned in, or a foe that was beaten. */
@@ -375,6 +381,11 @@ export class Save<C extends GameContract> {
     const entry = { event, tell: listener };
     this.listeners.add(entry);
     return () => void this.listeners.delete(entry);
+  }
+
+  /** Whether places and what stands in them are in metres, with a height. Otherwise a place is a picture, in pixels. */
+  get is3d(): boolean {
+    return !!this.store.index.config.is3d;
   }
 
   /** The current turn of a turn-based game; 0 in a real-time one. */
@@ -1274,11 +1285,14 @@ export class Save<C extends GameContract> {
       return stat ? [[stat, this.statIn(t)] as const] : [];
     });
     const worn = wornIn(i, at, index);
+    const stands = !!i.parentInvGuid && i.parentInvGuid === at.locationInvGuid && i.inventoryGuid !== at.playerCharInvGuid;
+    const placement = stands ? placementOf(i, this.is3d) : undefined;
     return {
       id: i.inventoryGuid,
       level: this.levelOf(i),
       where,
       ...this.look(i),
+      ...(placement ? { placement } : {}),
       ...(where === 'place' && isMovable('pickUp', i, index) ? { canPickUp: true as const } : {}),
       ...(where === 'player' && isMovable('drop', i, index) ? { canDrop: true as const } : {}),
       ...(where === 'player' && isMovable('put', i, index) ? { canPut: true as const } : {}),
