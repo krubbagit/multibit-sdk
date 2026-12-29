@@ -56,7 +56,7 @@ class World {
   place = LOC;
   /** The answers it remembers, by process guid. A restart forgets them. */
   readonly answered = new Map<string, Row>();
-  /** What it did, for good: a guid is saved together with what it moved, so a second time fails. */
+  /** What it did, for good: a guid is saved together with what it moved, so a second time fails, unless it is refused before. */
   private readonly saved = new Set<string>();
   /** Requests as they arrived, moves only. */
   readonly moves: Row[] = [];
@@ -89,7 +89,6 @@ class World {
   process(body: Row): Row | undefined {
     const known = this.answered.get(body.processGuid);
     if (known) return known;
-    if (this.saved.has(body.processGuid)) return undefined;
     const no = (errCode: string): Row => ({ ...body, status: 6, errCode, errMsg: `${errCode}.` });
     const done = (...affectedInventory: Row[]): Row => {
       const answer = { ...body, status: 5, affectedInventory: affectedInventory.map(r => JSON.parse(JSON.stringify(r))) };
@@ -98,7 +97,9 @@ class World {
       return answer;
     };
     const row = this.rows.get(body.targetInvGuid);
+    const isRepeat = this.saved.has(body.processGuid);
     if (row?.rscType === 24) {
+      if (isRepeat) return undefined;
       this.place = this.place === LOC ? OVERLOOK : LOC;
       return done({ ...places[this.place], qtyChg: 1 }, this.player());
     }
@@ -110,6 +111,7 @@ class World {
     if (unplace && !isSame) return no('destination_not_found');
     if ((locX === undefined) !== (locY === undefined)) return no('transfer_failed');
     if (locX !== undefined && [locX, locY, locZ].some(n => Math.abs(n) > 1_000_000)) return no('position_out_of_range');
+    if (isRepeat) return undefined;
     const isPoint = locX !== undefined && !unplace && to in NODES; // into a bag or a chest it is ignored
     const position = isPoint ? { x: this.round(locX, 3), y: this.round(locY, 3), z: this.round(locZ, 3) } : { x: null, y: null, z: undefined };
     const put = (r: Row): Row => (this.rows.set(r.inventoryGuid, r), r);
