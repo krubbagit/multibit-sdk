@@ -228,6 +228,10 @@ interface Ready {
 /** A call that is checked before it is sent, and answers with a result either way. */
 type Checked<C extends GameContract> = Command<Snapshot, ActionResult<C>, Reason>;
 type Sending<C extends GameContract> = Step<ActionResult<C>>;
+/** Is told whether an earlier attempt may have happened. */
+type Applying<C extends GameContract> = (answer: Process, again?: boolean) => ActionResult<C> | Promise<ActionResult<C>>;
+/** Looks in what is confirmed for a call whose answer was lost, and gives its result when it happened. */
+type Finding<C extends GameContract> = () => ActionResult<C> | undefined;
 
 /** Types that can start with no item to act on: what they make, or teach, is not there yet. */
 const TARGETLESS: readonly WorkflowType[] = [
@@ -241,6 +245,8 @@ const XP_TAG = 23;
 
 const RETRY_MS = 1000;
 const MAX_RETRY_MS = 30_000;
+/** How often a call that does not get through is sent again, with `optimistic`: after 1, 2, 4, 8 and 16 seconds. */
+const MAX_REPEATS = 5;
 /** How many calls may wait with `optimistic`, where nothing else slows the player down. */
 const MAX_WAITING = 50;
 
@@ -642,30 +648,54 @@ export class Save<C extends GameContract> {
   /** The step that sends a start or a move: once, or as `insist` does when it is shown early. */
   private sending(
     request: StartProcessRequest,
-    apply: (answer: Process) => ActionResult<C> | Promise<ActionResult<C>>,
+    apply: Applying<C>,
+    happened: Finding<C>,
     predict?: (at: Snapshot) => Snapshot,
   ): Sending<C> {
     const send = (): Promise<Process> => this.backend.startProcess(request);
     return this.optimistic
-      ? { predict, send: () => this.insist(send, apply), apply: (result: ActionResult<C>) => result }
+      ? { predict, send: () => this.insist(send, apply, happened), apply: (result: ActionResult<C>) => result }
       : { send, apply, failed: e => this.refusedOrThrow(e) };
   }
 
-  /** Sends what is shown already. When it did not happen, the save is read again before anybody is told. */
-  private async insist(send: () => Promise<Process>, apply: (answer: Process) => ActionResult<C> | Promise<ActionResult<C>>): Promise<ActionResult<C>> {
-    let result: ActionResult<C> | undefined;
-    let error: unknown;
-    try {
-      result = await apply(await send());
-    } catch (e) {
-      error = e;
-      if (isRefusal(e)) result = failed(reasonOf(e));
+  /**
+   * Sends what is shown already, and again when it does not get through. The guid makes that safe: the server answers a
+   * repeat after the first one, and with the same answer. Once it has forgotten that answer it refuses the repeat, or
+   * fails. So only then does the save tell what happened; before, the first one could still be on its way.
+   * When it did not happen, the save is read again before anybody is told.
+   */
+  private async insist(send: () => Promise<Process>, apply: Applying<C>, happened: Finding<C>): Promise<ActionResult<C>> {
+    for (let n = 0, unsure = false; ; n++) {
+      let result: ActionResult<C> | undefined;
+      let error: unknown;
+      try {
+        result = await apply(await send(), unsure);
+      } catch (e) {
+        error = e;
+        if (isRefusal(e) && !isPassing(e)) result = failed(reasonOf(e));
+      }
+      if (result && result.status !== 'failed') return result;
+      const look = result || n === MAX_REPEATS || !isPassing(error) || (unsure && (error as BackendError).kind === 'server');
+      unsure ||= isLost(error);
+      if (look) {
+        await this.readAgain();
+        const found = unsure && happened();
+        if (found) return found;
+      }
+      if (result) return result;
+      await this.pause(error, n);
     }
-    if (result && result.status !== 'failed') return result;
-    await this.readAgain();
-    if (result) return result;
-    if (isLost(error) || (error as BackendError).kind === 'auth') this.queue.giveUp();
-    throw error;
+  }
+
+  /** Waits before the next attempt, or throws when there is none. Then what waits behind it will not get through either. */
+  private async pause(e: unknown, n: number): Promise<void> {
+    const isPast = !this.optimistic || n === MAX_REPEATS || !isPassing(e);
+    if (isPast) {
+      if (this.optimistic && (isPassing(e) || (e as BackendError).kind === 'auth')) this.queue.giveUp();
+      throw e;
+    }
+    await new Promise(resolve => setTimeout(resolve, RETRY_MS * 2 ** n));
+    this.assertOpen();
   }
 
   private planRun(workflow: WorkflowDef, target: Guid | undefined, quantity: number, at: Snapshot, guid: Guid): Sending<C> | Reason {
@@ -684,7 +714,15 @@ export class Save<C extends GameContract> {
       },
       guid,
     );
-    return this.sending(request, answer => this.accept(answer, request.quantity));
+    return this.sending(
+      request,
+      (answer, again) => this.accept(answer, request.quantity, undefined, again),
+      () => {
+        const { processes } = this.store.confirmed;
+        const process = processes.find(p => p.processGuid === guid);
+        return process && this.result(process, request.quantity, this.movedFrom(at.locationInvGuid));
+      },
+    );
   }
 
   private async moveFoes(): Promise<FoeMove<C>[]> {
@@ -870,18 +908,18 @@ export class Save<C extends GameContract> {
   }
 
   /** Applies an answer to a start, a collect or a transfer. */
-  private async accept(p: Process, quantity: number, moved?: ReadyTransfer): Promise<ActionResult<C>> {
+  private async accept(p: Process, quantity: number, moved?: ReadyTransfer, again?: boolean): Promise<ActionResult<C>> {
     const { locationInvGuid: place, held } = this.store.confirmed;
     const rows = collectChanges(p, held);
     this.store.apply(p, this.backend.clock.now());
-    await this.followPlayer(place);
+    await this.followPlayer(place, again);
     // The engine answers a start it could not pay for with Awarded, quantity 0 and no changes (a Produce whose inputs
     // another tab spent). The local check let it through, so what this page knows is out of date: read it again.
     if (p.status === EntityStatus.Awarded && p.quantity === 0 && rows.length === 0) {
       this.stale = true;
       return failed({ code: 'nothing_done', message: p.infoMsg ?? p.warnMsg ?? 'Nothing happened.' });
     }
-    return this.result(p, quantity, this.arrival(p, place), rows, moved);
+    return this.result(p, quantity, again ? this.movedFrom(place) : this.arrival(p, place), rows, moved);
   }
 
   private results(processes: readonly Process[], before: Guid | undefined): ActionResult<C>[] {
@@ -899,19 +937,27 @@ export class Save<C extends GameContract> {
     return after === before ? undefined : after;
   }
 
+  private movedFrom(before: Guid | undefined): Guid | undefined {
+    const { locationInvGuid } = this.store.confirmed;
+    return locationInvGuid === before ? undefined : locationInvGuid;
+  }
+
   private placeOf(guid: Guid | undefined, at: Snapshot): Place<C> | undefined {
     const row = guid ? at.row(guid) : undefined;
     return row && { key: this.keyOfLevel.get(row.resourceLevelId) as string as PlaceKey<C> | undefined, name: this.nameOf(row) };
   }
 
-  /** After travel, reads the new place. The move itself has happened, so a failed read is retried later. */
-  private async followPlayer(before: Guid | undefined): Promise<void> {
+  /**
+   * After travel, reads the new place. The move itself has happened, so a failed read is retried later.
+   * The answer to a repeated start (`again`) can lack rows, so all is read.
+   */
+  private async followPlayer(before: Guid | undefined, again?: boolean): Promise<void> {
     const { confirmed } = this.store;
     const now = confirmed.locationInvGuid;
-    if (now === before) return;
+    if (now === before && !again) return;
     try {
       // The answer to a trip has the new place in it. The answer to a defeat does not, so read the save.
-      if (now && !confirmed.row(now)) await this.reload();
+      if (again || (now && !confirmed.row(now))) await this.reload();
       else this.store.confirmed = await this.withPlace(confirmed);
       this.prefetch();
     } catch {
@@ -947,7 +993,7 @@ export class Save<C extends GameContract> {
   }
 
   private async ready(): Promise<void> {
-    await this.reload();
+    for (let n = 0; this.stale; n++) await this.reload().catch(e => this.pause(e, n));
     this.publish();
   }
 
@@ -1194,8 +1240,23 @@ export class Save<C extends GameContract> {
         this.stale = true;
         return failed(refused);
       },
+      () => this.found(ready),
       shown => predictTransfer(shown, ready, index),
     );
+  }
+
+  /** The result of a move whose answer was lost, when the save tells that it happened: what was moved is gone, or less. */
+  private found(ready: ReadyTransfer): ActionResult<C> | undefined {
+    const { confirmed } = this.store;
+    const { row, request } = ready;
+    const { quantity, destParentInvGuid: to } = request;
+    const now = confirmed.row(row.inventoryGuid);
+    if (now && now.parentInvGuid === row.parentInvGuid && now.quantity > row.quantity - quantity) return undefined;
+    if (!confirmed.row(row.parentInvGuid ?? '')) return undefined; // somewhere else by now, where it cannot be seen
+    this.landed(ready, confirmed.items);
+    const { playerCharInvGuid: parentInvGuid } = confirmed;
+    const changes = [{ ...row, parentInvGuid, qtyChg: to === parentInvGuid ? quantity : -quantity }];
+    return this.result({ ...request, status: EntityStatus.Awarded, changes } as Process, quantity, undefined, changes, ready);
   }
 
   /** Remembers which stack a move ended up in, for whoever has the id it was shown with. */
@@ -1256,6 +1317,9 @@ const isRefusal = (e: unknown): e is BackendError => e instanceof BackendError &
 
 /** The server may have acted although its answer never came. */
 const isLost = (e: unknown): boolean => e instanceof BackendError && ['unreachable', 'server', 'invalid-response'].includes(e.kind);
+
+/** Worth another try. */
+const isPassing = (e: unknown): boolean => isLost(e) || (isRefusal(e) && e.code === 'SaveBusy');
 
 const reasonOf = ({ code, kind, message }: BackendError): Reason => ({ code: code ?? kind, message });
 

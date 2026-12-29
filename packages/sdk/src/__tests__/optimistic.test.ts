@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSaves } from '../client';
 import { generateContract } from '../contract/generate';
 import type { GameContract } from '../contract/types';
@@ -497,5 +497,226 @@ describe('optimistic: what goes wrong', () => {
     await settle();
     expect(states.slice(-1)).toEqual([['overlook', [], 1]]);
     expect([sent.length, codes()]).toEqual([1, [['pickUp', 'axe', 'target_missing']]]);
+  });
+});
+
+describe('optimistic: a call that does not get through', () => {
+  beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
+  afterEach(() => void vi.useRealTimers());
+  const wait = async (ms = 0): Promise<void> => void (await vi.advanceTimersByTimeAsync(ms));
+  const offline = (): BackendError => no('unreachable');
+  const reads = (b: FakeBackend): number => b.calls.filter(c => c === 'loadGame').length;
+
+  it('is sent again after 1, 2, 4, 8 and 16 seconds, always the same, and shown all the while', async () => {
+    const { save, sent, backend, undone } = await open([axe(LOC)]);
+    const call = save.pickUp('axe');
+    for (const [i, pause] of [1000, 2000, 4000, 8000, 16_000].entries()) {
+      sent[i].fail(offline());
+      await wait(pause - 1);
+      expect(sent).toHaveLength(i + 1);
+      await wait(1);
+      expect(sent).toHaveLength(i + 2);
+      expect(where(save, 'axe').bag).toEqual(['axe:1?']);
+    }
+    expect(reads(backend)).toBe(0);
+    sent[5].ok();
+    expect((await call).status).toBe('awarded');
+    expect(new Set(sent.map(s => JSON.stringify(s.req))).size).toBe(1);
+    expect([where(save, 'axe').bag, undone]).toEqual([['axe:1'], []]);
+  });
+
+  it('offline for good: one call throws, the rest are not sent, and each is told once', async () => {
+    const { save, sent, backend, codes } = await open([axe(LOC), lumber('floor', LOC, 1)]);
+    const calls = [save.pickUp('axe'), save.pickUp('floor'), save.run('wood.buy')];
+    backend.handlers.loadGame = async () => {
+      throw offline();
+    };
+    for (let i = 0; i < 6; i++) {
+      sent[i].fail(offline());
+      await wait(16_000);
+    }
+    expect(await kindOf(calls[0])).toBe('unreachable');
+    expect(await Promise.all(calls.slice(1).map(code))).toEqual(['not_sent', 'not_sent']);
+    expect(codes().map(c => c[2])).toEqual(['unreachable', 'not_sent', 'not_sent']);
+    expect([sent.length, save.pending, where(save, 'axe').floor, where(save, 'lumber').floor]).toEqual([6, 0, ['axe:1'], ['floor:1']]);
+  });
+
+  it('a busy save is asked again; it did nothing, so there is nothing to look for', async () => {
+    const { save, sent, backend, rows, codes } = await open([axe(LOC)]);
+    const call = save.pickUp('axe');
+    sent[0].fail(no('rejected', 'SaveBusy'));
+    await wait(1000);
+    rows.delete('axe'); // another tab took it
+    sent[1].fail(no('rejected', 'item_not_found'));
+    expect(await code(call)).toBe('item_not_found');
+    expect([sent.length, reads(backend), codes().length, where(save, 'axe')]).toEqual([2, 1, 1, nowhere]);
+  });
+
+  it.each<BackendErrorKind>(['auth', 'not-found', 'precondition'])('%s is not repeated', async kind => {
+    const { save, sent, codes } = await open([axe(LOC), lumber('floor', LOC, 1)]);
+    const calls = [save.pickUp('axe'), save.pickUp('floor')];
+    sent[0].fail(no(kind));
+    expect(await kindOf(calls[0])).toBe(kind);
+    await wait(60_000);
+    // Signed out, the next would fail too. Otherwise it goes on.
+    expect([sent.length, codes().length]).toEqual(kind === 'auth' ? [1, 2] : [2, 1]);
+  });
+
+  it('another save is opened during a pause: nothing is sent any more', async () => {
+    const { save, saves, sent, codes } = await open([axe(LOC), lumber('floor', LOC, 1)]);
+    const calls = [save.pickUp('axe'), save.pickUp('floor')].map(kindOf);
+    sent[0].fail(offline());
+    await wait(10);
+    await saves.new();
+    await wait(60_000);
+    expect(await Promise.all(calls)).toEqual(['precondition', 'precondition']);
+    expect([sent.length, codes().length]).toEqual([1, 2]);
+  });
+
+  describe('a move that happened, although its answer was lost', () => {
+    it.each<[string, (s: Sent) => void]>([
+      ['a refusal', s => s.answer({ status: EntityStatus.Failed, errCode: 'item_not_found' })],
+      ['a rejected request', s => s.fail(no('rejected'))],
+      ['a server error', s => s.fail(no('server'))],
+    ])('is found when its repeat ends in %s', async (_, end) => {
+      const { save, sent, backend, undone } = await open([lumber('floor', LOC, 3), crate]);
+      const renamed: unknown[] = [];
+      save.on('change', c => c.renamed && renamed.push([...c.renamed.values()]));
+      const call = save.pickUp('floor', { quantity: 2 });
+      const [item] = save.inventory.list().filter(i => i.key === 'lumber');
+      const next = save.put(item, 'crate');
+      sent[0].fail(offline(), true);
+      await wait(1000);
+      expect(reads(backend)).toBe(0); // it may still be on its way: only an answer tells
+      end(sent[1]);
+      expect(await call).toMatchObject({ status: 'awarded', quantity: 2, changes: [{ key: 'lumber', delta: 2 }] });
+      expect(reads(backend)).toBe(1);
+      await wait();
+      expect(sent[2].req).toMatchObject({ targetInvGuid: 'server-1', quantity: 2 });
+      sent[2].ok();
+      expect((await next).status).toBe('awarded');
+      expect([where(save, 'lumber'), undone]).toEqual([{ floor: ['floor:1'], bag: [], crate: ['server-2:2'] }, []]);
+      await wait();
+      expect(renamed).toEqual([['server-2']]);
+    });
+
+    it.each<[string, Inventory, (save: AnySave) => Promise<unknown>, number]>([
+      ['drop', axe(PLAYER), save => save.drop('axe'), -1],
+      ['put', axe(PLAYER), save => save.put('axe', 'crate'), -1],
+      ['take', axe('crate'), save => save.take('axe'), 1],
+    ])('%s: tells what the bag got or lost', async (_, row, move, delta) => {
+      const { save, sent } = await open([row, crate]);
+      const call = move(save);
+      sent[0].fail(offline(), true);
+      await wait(1000);
+      sent[1].fail(no('server'));
+      expect(await call).toMatchObject({ status: 'awarded', changes: [{ key: 'axe', delta }] });
+    });
+
+    it('and one that did not is sent again after a server error, and refused after a refusal', async () => {
+      const { save, sent, codes, backend } = await open([axe(LOC)]);
+      const call = save.pickUp('axe');
+      sent[0].fail(offline());
+      await wait(1000);
+      sent[1].fail(no('server'));
+      await wait(2000);
+      expect(sent).toHaveLength(3);
+      sent[2].fail(no('rejected'));
+      expect(await code(call)).toBe('rejected');
+      expect([where(save, 'axe').floor, codes().length, reads(backend)]).toEqual([['axe:1'], 1, 2]);
+    });
+
+    it('is not taken for one when the player is somewhere else by then', async () => {
+      const { save, sent, rows, codes } = await open([axe(LOC)]);
+      const call = save.pickUp('axe');
+      sent[0].fail(offline());
+      await wait(1000);
+      rows.delete(LOC);
+      rows.delete('axe');
+      rows.set('elsewhere', inv({ inventoryGuid: 'elsewhere', resourceLevelId: 30748, rscType: ResourceType.Location }));
+      rows.set(PLAYER, { ...rows.get(PLAYER)!, parentInvGuid: 'elsewhere' });
+      sent[1].fail(no('rejected'));
+      expect(await code(call)).toBe('rejected');
+      expect(codes()).toHaveLength(1);
+    });
+  });
+
+  describe('a run', () => {
+    it('that is repeated reads the save again, because the answer can lack rows', async () => {
+      const { save, sent, backend, rows, undone } = await open();
+      const call = save.run('wood.buy');
+      sent[0].fail(offline());
+      await wait(1000);
+      expect(sent[1].req).toEqual(sent[0].req);
+      const gold = [...rows.values()].find(r => r.resourceLevelId === L579.gold)!;
+      rows.set(gold.inventoryGuid, { ...gold, quantity: 25 });
+      sent[1].ok();
+      expect((await call).status).toBe('awarded');
+      expect([save.inventory.count('gold'), reads(backend), undone]).toEqual([25, 1, []]);
+    });
+
+    it('a repeated trip that is answered without rows still tells the place', async () => {
+      const { save, sent, rows, undone } = await open();
+      const trip = save.travel('toOverlook.travel');
+      sent[0].fail(offline());
+      await wait(1000);
+      rows.set('overlook-guid', inv({ inventoryGuid: 'overlook-guid', resourceLevelId: 30748, rscType: ResourceType.Location }));
+      rows.set(PLAYER, { ...rows.get(PLAYER)!, parentInvGuid: 'overlook-guid' });
+      sent[1].ok();
+      expect(await trip).toMatchObject({ status: 'awarded', place: { key: 'overlook' } });
+      expect([save.place?.key, undone]).toEqual(['overlook', []]);
+    });
+
+    it('that takes time and is refused on its repeat is found among the processes', async () => {
+      const { save, sent, processes, undone } = await open();
+      const call = save.run('wood.buy');
+      sent[0].fail(offline());
+      await wait(1000);
+      const { processGuid, workflowGuid } = sent[0].req;
+      processes.push(proc({ processGuid, workflowGuid, status: EntityStatus.Active, createdOnMs: T0 }));
+      sent[1].fail(no('rejected', 'cooldown'));
+      expect(await call).toMatchObject({ status: 'active', processId: processGuid });
+      expect([save.processes.map(p => p.id), undone]).toEqual([[processGuid], []]);
+    });
+  });
+
+  it('a save that cannot be read before a call is asked for again, and given up like a call', async () => {
+    const { save, sent, backend, codes } = await open([axe(LOC), lumber('floor', LOC, 1)]);
+    const load = backend.handlers.loadGame;
+    backend.handlers.loadGame = async () => {
+      throw offline();
+    };
+    const refused = save.pickUp('axe');
+    sent[0].fail(no('rejected'));
+    await refused;
+    backend.calls.length = 0;
+    const calls = [save.pickUp('axe'), save.pickUp('floor')];
+    await wait(3000);
+    expect(reads(backend)).toBe(3);
+    backend.handlers.loadGame = load;
+    await wait(4000);
+    sent[1].ok();
+    expect((await calls[0]).status).toBe('awarded');
+
+    backend.handlers.loadGame = async () => {
+      throw offline();
+    };
+    await wait();
+    sent[2].fail(no('rejected'));
+    await calls[1];
+    const last = [save.pickUp('floor'), save.run('wood.buy')];
+    await wait(31_000);
+    expect([await kindOf(last[0]), await code(last[1]), sent.length]).toEqual(['unreachable', 'not_sent', 3]);
+    expect(codes()).toHaveLength(4);
+  });
+
+  it('collect, endTurn, catchUp and foeTurn are never sent twice', async () => {
+    const { save, backend } = await open();
+    backend.handlers.catchUp = async () => {
+      throw offline();
+    };
+    expect(await kindOf(save.catchUp())).toBe('unreachable');
+    await wait(60_000);
+    expect(backend.calls.filter(c => c === 'catchUp')).toHaveLength(1);
   });
 });
