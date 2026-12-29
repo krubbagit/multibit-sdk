@@ -532,7 +532,8 @@ After loading they are in `save.clientData` and `save.position`.
   when the page is hidden or closed. Do not write code of your own for that.
 - They return nothing and are no actions: nothing waits for them, `save.pending` does not count them, and no error tells that one did not get
   through. The SDK tries again by itself. A mistake in the call throws `precondition` at once.
-- What was never sent is lost: at most about a second of play, or more when the page closes while the player is offline.
+- What was never sent is lost: at most about a second of play. It is more when the page closes while the player is offline, and about 5 seconds when
+  the browser is killed or crashes, as the page is not told then.
 - `save.position` is undefined when nothing was saved, or when the player is in another place now, as after a defeat. Start at 0, 0 of the place then.
 - **Check `save.clientData`:** it can come from an older version of your page, and a player can change it. Treat it as untrusted text when you draw it, and
   never let it decide what the player owns: that is what the game's own resources are for.
@@ -695,8 +696,10 @@ drawRooms();
 | What is known of the new place | `save.place` on the next line |
 |---|---|
 | It was read ahead, or visited | The new place with its things |
-| Its map was entered before, its things were not read | The new place, without things until the answer |
-| Its map was never entered | Still the old place. `await` the call before you use a spot in the new one |
+| Its map was entered before and read since, its things were not | The new place, without things until the answer |
+| Its map was never entered, or was entered just now | Still the old place. `await` the call before you use a spot in the new one |
+
+After the first arrival on a map the SDK reads it in the background. `await save.whenPrefetched()` waits for that.
 
 - **The game refuses a way that does not exist:** the call is `failed` with `place_not_connected` when the designer did not connect the two places, and
   `place_not_found` when it is gone. The page shows the old place again, and what was dropped in the new one is taken back. `place_changed` means that
@@ -726,6 +729,24 @@ A position in a place that the game has not confirmed yet is sent when it has.
 **For the designer of the game:** a world one walks through without a break is one map. Give every place a size and connect every place one can walk
 into. Where four rooms meet, a diagonal step goes straight into the opposite one: connect it or put a wall there. No foe starts a fight by itself when
 the player walks in, so give each foe an `Attack` action.
+
+### A 3D client in short
+
+**No request at all** for what happens in each frame:
+
+- looking around: draw `save.inventory.list('place')` with `toThree(item.placement, place)`
+- walking: `walk.step(player.position)`
+- breathing: the page counts the air down itself, up to `save.player?.stats?.air?.max`
+- opening a chest: `save.inventory.contents(chest)`
+
+One request for each thing the player does, a few on entering a place, and for position and page data at most one every 5 seconds, only when
+something changed.
+
+**A story flag is a token.** Let the action give one, and ask `save.inventory.count('radioWorking') > 0`. It is on the server, so a reload has it. Do
+not keep flags that decide something in client data: a player can change that.
+
+[`examples/slice3d`](../../examples/slice3d/slice.mjs) plays a small game from start to reload against a running engine, without a screen, and counts
+the requests. It needs a game with the content that is named at its top.
 
 ## Errors
 

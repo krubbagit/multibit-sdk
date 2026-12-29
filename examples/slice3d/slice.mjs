@@ -70,7 +70,7 @@ const BAG_AT_END = { airTank: 1, breachSealed: 1, cargoPressurized: 1, radioWork
 
 /**
  * The most requests of each step, without those that save the position, which come by the clock. From reading the SDK, for a game with one map.
- * The rows marked `live` depend on what the server puts in its answers: to be confirmed by the first run against a real one.
+ * The rows marked `live` depend on what the server puts in its answers. Runs against a real one gave exactly these numbers.
  */
 const MOST_REQUESTS = {
   nothing: 0,
