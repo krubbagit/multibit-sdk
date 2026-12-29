@@ -39,6 +39,7 @@ const held = () => {
 };
 const refuse = (reason: string): Fate => () => jsonResponse(400, { code: reason, message: `Failed to execute Process: ${reason}` });
 const flask = thing('flask', FLASK, { rscType: 3, ...inBag });
+const kiln = thing('kiln', KILN, { rscType: 23 });
 const ghoul = (parentInvGuid: string): Row => thing('ghoul', GHOUL, { rscType: 9, parentInvGuid });
 
 describe.each([false, true])('enterPlace (optimistic: %s)', optimistic => {
@@ -366,6 +367,30 @@ describe('shown at once', () => {
     }
   });
 
+  it.each([[false, false], [false, true], [true, false], [true, true]])('and its changes are told as lying in a place, not as in the bag (optimistic: %s, opened again since: %s)', async (optimistic, isOpenedAgain) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const w = await walkable([kiln, stone('fuel', 1)], { optimistic });
+      await w.save.run('kiln.fire');
+      await w.enter(LAB);
+      const save = isOpenedAgain ? await w.client.saves.load(w.save.id) : w.save;
+      await vi.advanceTimersByTimeAsync(6000);
+      const result = await save.collect(save.processes[0].id);
+      expect(result).toMatchObject({ status: 'awarded', changes: [{ key: 'wood', delta: 1, at: 'place' }, { key: 'sharpeningStone', delta: -1, at: 'place' }] });
+      expect(save.inventory.count('wood')).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('so is what an action here sets off in a room the player was in', async () => {
+    const w = await walkable([flask]);
+    await w.enter(LAB);
+    w.fates.push((_, body) => data({ ...body, status: 5, affectedInventory: [wood('new', 1, { qtyChg: 1 })] })); // it lies in the first place
+    expect((await w.save.run('flask.brew')).changes).toMatchObject([{ key: 'wood', delta: 1, at: 'place' }]);
+    expect(w.inPlace(LOC)).toEqual(['new']);
+  });
+
   it('when the room cannot be read on arrival, what was known of it stays', async () => {
     const w = await walkable([stone('there', 1, { parentInvGuid: LAB }), stone('mine', 1)], {}, [LAB]);
     const call = w.enter(LAB);
@@ -460,6 +485,30 @@ describe('the answer is lost', () => {
     expect(drop.status).toBe('awarded');
     expect(new Set(w.sent().slice(0, 2).map(b => b.processGuid)).size).toBe(1);
     expect([w.world.visits[LAB], w.here(), w.undone]).toEqual([1, { axe: at(1, 1) }, []]);
+  });
+
+  it('to a start that takes time, and the repeat is refused: the save has it, but not what it used up', async () => {
+    const w = await walkable([kiln, stone('fuel', 1)]);
+    w.fates.push(lost, refuse('cooldown'));
+    const call = w.save.run('kiln.fire');
+    await seconds(5);
+    expect(await call).toMatchObject({ status: 'active', changes: [], changesUnknown: true });
+    expect([w.save.processes.length, w.undone]).toEqual([1, []]);
+  });
+
+  it.each([true, false])('the server has forgotten the first one and the save cannot be read: it is not told as done (optimistic: %s)', async optimistic => {
+    const w = await walkable([flask], { optimistic });
+    const forgotten: Fate = act => {
+      act();
+      w.world.answered.clear();
+      w.control.isDown = true;
+      return act();
+    };
+    w.fates.push(...Array(6).fill(forgotten));
+    const call = w.save.run('flask.brew').catch((e: BackendError) => e);
+    await seconds(60);
+    expect(await call).toMatchObject({ code: 'unconfirmed' });
+    expect(w.world.at(LOC).filter(i => i.rscType === 20).map(i => i.quantity)).toEqual([1]);
   });
 
   it('a beaten player who wakes where they are: only being awake tells that it happened', async () => {

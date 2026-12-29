@@ -110,7 +110,10 @@ export interface Change<C extends GameContract> {
   readonly key: ResourceKey<C> | undefined;
   readonly name: string;
   readonly delta: number;
-  /** Set when it came to or left the current place, not the bag. Pick it up with `save.pickUp`, if it can be. */
+  /**
+   * Set when it came to or left a place, not the bag: the current one, or one that the player has left, where an action ended.
+   * What lies in a place can be picked up only there: with `save.pickUp`, if it can be.
+   */
   readonly at?: 'place';
   /** Set when the item reached a new level. */
   readonly leveledUpTo?: number;
@@ -1041,7 +1044,7 @@ export class Save<C extends GameContract> {
       () => {
         const { processes } = this.store.confirmed;
         const process = processes.find(p => p.processGuid === guid);
-        return process && this.result(process, request.quantity, this.movedFrom(at.locationInvGuid));
+        return process && { ...this.result(process, request.quantity, this.movedFrom(at.locationInvGuid)), changesUnknown: true };
       },
       // An instant one leaves nothing to look for.
       (workflow.durationSecs > 0 || workflow.durationTurns > 0) && !workflow.autoExec,
@@ -1414,7 +1417,7 @@ export class Save<C extends GameContract> {
     // The place counts its visits, which is nothing the player got.
     const others = all.filter(row => row.inventoryGuid !== arrived);
     const rows = moved ? withoutOtherSide(others, moved) : others;
-    const got = { changes: this.changes(rows), stories: this.storiesGot(rows), stats: this.statChanges(rows), finished: this.finished(rows) };
+    const got = { changes: this.changes(rows, p.locationInvGuid), stories: this.storiesGot(rows), stats: this.statChanges(rows), finished: this.finished(rows) };
     const place = this.placeOf(arrived, this.store.confirmed);
     const message = p.warnMsg ?? p.infoMsg;
     if (p.status === EntityStatus.Cancelled) {
@@ -1473,14 +1476,19 @@ export class Save<C extends GameContract> {
     return [...over.values()];
   }
 
-  /** One entry per resource, bag and place apart: an answer can touch several stacks of the same thing. */
-  private changes(rows: readonly InventoryChange[]): Change<C>[] {
-    const { playerCharInvGuid, locationInvGuid } = this.store.confirmed;
+  /**
+   * One entry per resource, bag and places apart: an answer can touch several stacks of the same thing. What an action makes
+   * lies where it was `startedIn`: after a reload nothing else tells that this is a place.
+   */
+  private changes(rows: readonly InventoryChange[], startedIn: Guid): Change<C>[] {
+    const { confirmed } = this.store;
+    const isPlace = (guid: Guid | undefined): boolean =>
+      !!guid && (guid === confirmed.locationInvGuid || guid === startedIn || this.places.known.has(guid));
     const merged = new Map<string, { key: ResourceKey<C> | undefined; name: string; delta: number; at?: 'place'; leveledUpTo?: number }>();
     for (const row of rows) {
       if (row.inShop || (!row.qtyChg && !row.leveledUpTo)) continue; // a shop's stock is not the player's
       if (row.status === EntityStatus.Draft) continue; // a building site; the finished building is reported when it stands
-      const here = row.parentInvGuid !== undefined && row.parentInvGuid === locationInvGuid && row.inventoryGuid !== playerCharInvGuid;
+      const here = isPlace(row.parentInvGuid) && row.inventoryGuid !== confirmed.playerCharInvGuid;
       const id = `${row.rscId || row.resourceLevelId}${here ? '@' : ''}`;
       const at = here ? { at: 'place' as const } : {};
       const entry = merged.get(id) ?? { key: this.keyOfLevel.get(row.resourceLevelId), name: this.nameOf(row), delta: 0, ...at };
