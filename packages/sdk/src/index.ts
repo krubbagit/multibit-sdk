@@ -21,6 +21,7 @@ export type {
   Save,
   SaveChange,
   SaveInventory,
+  Slot,
   Stat,
   StatChange,
   Story,

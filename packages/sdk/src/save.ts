@@ -1,8 +1,9 @@
 // One open save, in the terms a front end uses: actions, items and processes by contract key.
 
-import type { ActionKey, GameContract, NavKey, PlaceKey, ResourceKey, StatKey, StoryKey } from './contract/types';
+import type { ActionKey, GameContract, NavKey, PlaceKey, ResourceKey, SlotKey, StatKey, StoryKey } from './contract/types';
 import { EntityStatus, ProcessType, ResourceType, SpecType, WorkflowType, classifyProcess, newGuid } from './domain';
 import type { GameConfig, GameState, Guid, Inventory, InventoryChange, Process, ResourceTagDef, WorkflowDef } from './domain';
+import { NOT_CARRIED, canEquip, planEquip, planUnequip, predictSlot, slotsOf, wornIn, type ReadySlot } from './equipment';
 import { BackendError, type BackendErrorKind } from './errors';
 import { Places, type PlaceLoading } from './places';
 import type { GameBackend } from './port';
@@ -55,6 +56,10 @@ export interface Item<C extends GameContract> {
   readonly canPut?: true;
   /** Set on something in a chest that `save.take` would move to the bag. */
   readonly canTake?: true;
+  /** Set while the player wears it. */
+  readonly slot?: Pick<Slot<C>, 'key' | 'name'>;
+  /** Set on something in the bag that fits a slot of the player and is not worn. A full slot is still refused. */
+  readonly canEquip?: true;
   /** For an `<img>`. The image host sends no CORS headers, so a canvas that draws it cannot be read back. */
   readonly imageUrl?: string;
   /** Finished: a quest stage that was turned in, or a foe that was beaten. */
@@ -63,6 +68,18 @@ export interface Item<C extends GameContract> {
   readonly stats?: { readonly [S in StatKey<C>]?: Stat<C> };
   /** Only with `optimistic`: shown ahead of the server's answer. A new stack gets another `id` with the answer. */
   readonly pending?: true;
+}
+
+/** Where the player's character can wear things. */
+export interface Slot<C extends GameContract> {
+  /** Contract key, or undefined for a slot newer than the contract. */
+  readonly key: SlotKey<C> | undefined;
+  readonly name: string;
+  /** How many things it holds at once. */
+  readonly count: number;
+  readonly worn: readonly Item<C>[];
+  /** What is in the bag, fits here and is not worn. Listed also when the slot is full. */
+  readonly fits: readonly Item<C>[];
 }
 
 export interface SaveInventory<C extends GameContract> {
@@ -101,8 +118,9 @@ export interface StatChange<C extends GameContract> {
  * Why an action did not happen. SDK checks give `in_progress`, `target_missing`, `cooldown`,
  * `missing_requirement`, `missing_gear`, `no_foe`, `in_fight`, `already_done` and `automatic`; a refusal by the server gives its own code (`SaveBusy`,
  * `SlotFull`, `quantity_out_of_range`, ...) or `rejected`. Moving something (`pickUp`, `drop`, `put`, `take`) can also give
- * `not_movable`, `no_space`, `container_not_empty`, `none_left`, `destination_not_found` and `transfer_failed`. With
- * `optimistic` there are `not_sent` (a call before it did not get through) and `queue_full` (50 calls wait). A newer
+ * `not_movable`, `no_space`, `container_not_empty`, `none_left`, `destination_not_found` and `transfer_failed`. `equip` and
+ * `unequip` can give `no_such_slot`, `item_does_not_fit`, `slot_full`, `already_equipped`, `not_equipped` and `equip_refused`.
+ * With `optimistic` there are `not_sent` (a call before it did not get through) and `queue_full` (50 calls wait). A newer
  * server can send codes that are not listed here.
  */
 export interface Reason {
@@ -218,12 +236,13 @@ export interface SaveChange {
 
 /** Only with `optimistic`: a call that was accepted and then did not happen. */
 export interface Rollback {
-  readonly call: 'run' | 'pickUp' | 'drop' | 'put' | 'take';
+  readonly call: 'run' | 'pickUp' | 'drop' | 'put' | 'take' | 'equip' | 'unequip';
   /** The action key or the item id the call was given. */
   readonly subject: string;
   /**
    * As in the result; for a call that threw, `code` is that of the error, or its `kind`. With `unconfirmed` an answer was
-   * lost and it is not known whether the call happened, so do not repeat it without asking the player.
+   * lost and it is not known whether the call happened, so do not repeat it without asking the player. Only `equip` and
+   * `unequip` are safe to repeat.
    */
   readonly reason: Reason;
 }
@@ -701,8 +720,8 @@ export class Save<C extends GameContract> {
   }
 
   /**
-   * The step that sends a start or a move: once, or as `insist` does when it is shown early. `send` sends the same request
-   * each time, and one that the server can get twice. `isMove`: see `isUnclear`.
+   * The step that sends a start, a move or a change of slot: once, or as `insist` does when it is shown early. `send` sends the same request
+   * each time, and one that the server can get twice. `isMove` (or a change of slot): see `isUnclear`.
    */
   private sending<A>(
     send: () => Promise<A>,
@@ -1254,6 +1273,7 @@ export class Save<C extends GameContract> {
       const stat = this.statOf(t);
       return stat ? [[stat, this.statIn(t)] as const] : [];
     });
+    const worn = wornIn(i, at, index);
     return {
       id: i.inventoryGuid,
       level: this.levelOf(i),
@@ -1263,6 +1283,8 @@ export class Save<C extends GameContract> {
       ...(where === 'player' && isMovable('drop', i, index) ? { canDrop: true as const } : {}),
       ...(where === 'player' && isMovable('put', i, index) ? { canPut: true as const } : {}),
       ...(where === 'chest' && isMovable('take', i, index) ? { canTake: true as const } : {}),
+      ...(canEquip(i, at, index) ? { canEquip: true as const } : {}),
+      ...(worn === undefined ? {} : { slot: this.slotNamed(worn) }),
       ...(isUsableChest(i, at, index)
         ? { chest: { used: spaceUsed(i.inventoryGuid, 'chest', at.items, index), cap: index.level(i.resourceLevelId)?.cap ?? 0 } }
         : {}),
@@ -1369,6 +1391,80 @@ export class Save<C extends GameContract> {
     if (stack) this.ids.set(request.processGuid, stack.inventoryGuid);
   }
 
+  /**
+   * The slots of the player's character at its level, with what is worn in them and what in the bag fits. Makes no request.
+   */
+  slots(): Slot<C>[] {
+    const { index, shown } = this.store;
+    return slotsOf(shown, index).map(slot => ({
+      ...this.slotNamed(slot.tagId),
+      count: slot.count,
+      worn: slot.worn.map(i => this.item(i, 'player', shown)),
+      fits: shown.rows(i => canEquip(i, shown, index, [slot])).map(i => this.item(i, 'player', shown)),
+    }));
+  }
+
+  /**
+   * Puts something from the bag on: in `slot`, or in the first free slot it fits. A full slot is refused, never swapped.
+   * What it does to the player is in `save.player.stats` after the call; `changes` and `stats` of the result are empty.
+   * Safe to call again after an error: it says how it should be, so it cannot happen twice.
+   */
+  equip(item: Item<C> | string, slot?: SlotKey<C>): Promise<ActionResult<C>> {
+    return attempt(() => {
+      const { slots } = this.contract;
+      if (slot !== undefined && !(slots && own(slots, slot))) {
+        throw new BackendError('precondition', `"${slot}" is not a slot of this contract.`);
+      }
+      const tagId = slot && slots?.[slot].tagId;
+      return this.wear('equip', idOf(item), (id, at) => planEquip(id, tagId, at, this.store.index));
+    });
+  }
+
+  /**
+   * Takes off something the player wears. It stays in the bag. Moving it out of the bag takes it off too. As with `equip`, the
+   * result has no `changes`, and it is safe to call again after an error.
+   */
+  unequip(item: Item<C> | string): Promise<ActionResult<C>> {
+    return this.wear('unequip', idOf(item), (id, at) => planUnequip(id, at, this.store.index));
+  }
+
+  private wear(call: 'equip' | 'unequip', item: string, plan: (id: Guid, at: Snapshot) => ReadySlot | Reason): Promise<ActionResult<C>> {
+    return this.submit(
+      at => {
+        const ready = plan(this.real(item), at);
+        if ('code' in ready) return ready;
+        const { row, slotTagId } = ready;
+        const done: ActionResult<C> = { status: 'awarded', ...nothing, quantity: 1 };
+        return this.sending(
+          () => this.backend.setSlot(row, slotTagId),
+          true,
+          async (rows, again) => {
+            const place = this.store.confirmed.locationInvGuid;
+            this.store.applyRows(rows);
+            // A repeat changed nothing, so its answer can lack the player's row: then all is read.
+            await this.followPlayer(place, again);
+            return done;
+          },
+          () => {
+            const now = this.store.confirmed.row(row.inventoryGuid);
+            if (now?.slotTagId === slotTagId) return done; // what is gone is not worn either
+            return now ? undefined : failed(NOT_CARRIED);
+          },
+          true,
+          shown => predictSlot(shown, ready),
+        );
+      },
+      () => (this.optimistic ? undefined : item),
+      [call, item],
+    );
+  }
+
+  private slotNamed(tagId: number): Pick<Slot<C>, 'key' | 'name'> {
+    const { slots = {} } = this.contract;
+    const key = Object.keys(slots).find(k => slots[k].tagId === tagId);
+    return { key: key as SlotKey<C> | undefined, name: this.store.index.tag(tagId)?.name || slots[key ?? '']?.name || '' };
+  }
+
   private look(i: Inventory): Pick<Item<C>, 'key' | 'name' | 'quantity' | 'imageUrl'> {
     const { index } = this.store;
     const level = index.level(i.resourceLevelId);
@@ -1417,7 +1513,7 @@ function assertQuantity(quantity: number): void {
 
 const isRefusal = (e: unknown): e is BackendError => e instanceof BackendError && e.kind === 'rejected';
 
-/** A 400 without a code. For a move it is a failure while saving or after, so it may have happened; for a start it is a refusal. */
+/** A 400 without a code. For a move or a change of slot it is a failure while saving or after, so it may have happened; for a start it is a refusal. */
 const isUnclear = (isMove: boolean, e: unknown): boolean =>
   isMove && isRefusal(e) && e.status === 400 && !e.code;
 

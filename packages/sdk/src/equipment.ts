@@ -77,16 +77,15 @@ export function canEquip(row: Inventory, at: Snapshot, index: ConfigIndex, slots
 export function planEquip(item: Guid, slotTagId: number | undefined, at: Snapshot, index: ConfigIndex): ReadySlot | Reason {
   const row = at.row(item);
   if (!row || !isWearable(row, at)) return NOT_CARRIED;
-  const isNamed = slotTagId !== undefined;
   const now = wornIn(row, at, index);
-  if (!isNamed && now !== undefined) return ALREADY;
+  if (now !== undefined && now === (slotTagId ?? now)) return ALREADY;
   const fits = slotTagsOf(row, index);
-  if (!isNamed && fits.size === 0) return DOES_NOT_FIT;
-  const slots = slotsOf(at, index).filter(s => (isNamed ? s.tagId === slotTagId : fits.has(s.tagId)));
-  if (slots.length === 0) return NO_SUCH_SLOT;
-  if (isNamed && !fits.has(slotTagId)) return DOES_NOT_FIT;
-  if (isNamed && now === slotTagId) return ALREADY;
-  const free = slots.find(s => s.worn.length < s.count);
+  const wanted = slotTagId === undefined ? fits : new Set([slotTagId]);
+  const slots = slotsOf(at, index).filter(s => wanted.has(s.tagId));
+  if (wanted.size > 0 && slots.length === 0) return NO_SUCH_SLOT;
+  const fitting = slots.filter(s => fits.has(s.tagId));
+  if (fitting.length === 0) return DOES_NOT_FIT;
+  const free = fitting.find(s => s.worn.length < s.count);
   return free ? { row, slotTagId: free.tagId } : FULL;
 }
 
