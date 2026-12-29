@@ -49,5 +49,11 @@ export function server(overrides: Routes = {}) {
     if (!handler) throw new Error(`no route ${route}`);
     return handler(call);
   }) as typeof fetch;
-  return { impl, calls, routes: () => calls.map(c => c.route) };
+  return {
+    impl,
+    calls,
+    routes: () => calls.map(c => c.route),
+    answer: (route: string) => routes[route],
+    set: (route: string, answer: Routes[string]) => void (routes[route] = answer),
+  };
 }

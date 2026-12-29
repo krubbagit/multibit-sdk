@@ -190,7 +190,37 @@ export class Places {
 
   /** The place that a row is, when a read of its map told. */
   nodeOf(guid: Guid): number | undefined {
-    return [...this.nodes.values()].find(n => n.inventory?.inventoryGuid === guid)?.nodeId;
+    return this.nodeAt(guid)?.nodeId;
+  }
+
+  /** The row of a place by its own id, as far as something was read that has it. It can be from before the last visit. */
+  rowAt(guid: Guid): Inventory | undefined {
+    return this.known.get(guid)?.row ?? this.nodeAt(guid)?.inventory;
+  }
+
+  /**
+   * As `rowAt`, and reads the maps, one after another, until one of them has the row. The server makes the rows of a whole
+   * map when the player first enters it. So the map the player was on last comes first, as its rows can be new, and
+   * maps that have rows here already come last.
+   */
+  async findRow(guid: Guid, check: () => void): Promise<Inventory | undefined> {
+    let row = this.rowAt(guid);
+    if (row) return row;
+    this.maps ??= await this.backend.mapsOfGame(this.gameId);
+    const last = this.mapOf.get(this.known.get(this.here ?? '')?.row?.nodeId ?? -1);
+    const whole = [...this.nodes.values()].map(n => n.inventory && this.mapOf.get(n.nodeId));
+    const rank = (map: number): number => (whole.includes(map) ? 2 : map === last ? 0 : 1);
+    for (const map of [...this.maps].sort((a, b) => rank(a) - rank(b))) {
+      check();
+      await this.readMap(map, check);
+      row = this.rowAt(guid);
+      if (row) break;
+    }
+    return row;
+  }
+
+  private nodeAt(guid: Guid): PlaceNode | undefined {
+    return [...this.nodes.values()].find(n => n.inventory?.inventoryGuid === guid);
   }
 
   private async readMap(map: number, check?: () => void): Promise<readonly PlaceNode[]> {

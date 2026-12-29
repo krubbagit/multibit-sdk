@@ -4,10 +4,10 @@ import type { GameContract } from '../contract/types';
 import type { BackendError } from '../errors';
 import type { ActionResult, PlaceLayout } from '../index';
 import { LOC, PLAYER } from '../rules/__tests__/helpers';
-import { data } from '../testing/fake-server';
+import { data, type Routes } from '../testing/fake-server';
 import { jsonResponse } from '../testing/fake-fetch';
 import {
-  CELLAR, CRATE, FAR, FAR_END, FLASK, GHOUL, KILN, LAB, NODES, OVERLOOK, at, axe, code, inBag, lost, offline, open, stone, thing, wood, type Fate, type Row,
+  CELLAR, CRATE, FAR, FAR_END, FLASK, GHOUL, KILN, LAB, NODES, OVERLOOK, type World, at, axe, code, inBag, lost, offline, open, stone, thing, wood, type Fate, type Row,
 } from '../testing/world3d';
 
 type Opened = Awaited<ReturnType<typeof walkable>>;
@@ -74,7 +74,7 @@ describe.each([false, true])('enterPlace (optimistic: %s)', optimistic => {
     it('wakes in the place they are in: the trip is sent from there, with a visit', async () => {
       const w = await beaten();
       const { visits } = w.world;
-      const before = visits[CELLAR];
+      const before = visits[CELLAR] ?? 0;
       const results = await Promise.all([w.enter(CELLAR), w.enter(CELLAR)]);
       expect(w.sent().slice(1).map(b => [b.locationInvGuid, b.targetNodeId])).toEqual([[CELLAR, NODES[CELLAR]]]); // the second finds them awake
       expect([w.world.isBeaten, visits[CELLAR] - before, w.undone]).toEqual([false, 1, []]);
@@ -204,6 +204,150 @@ describe.each([false, true])('enterPlace (optimistic: %s)', optimistic => {
       expect(await Promise.all(calls.map(code))).toEqual(['place_not_connected', 'place_changed', undefined]);
       expect([w.sent().length, w.place()]).toEqual([1, idOf(LOC)]);
     });
+  });
+});
+
+describe.each([[true, true], [true, false], [false, true], [false, false]])('a defeat into a place that was never visited (3D: %s, optimistic: %s)', (is3d, optimistic) => {
+  const readsOf = (guid: string): string[] => ['Inventories', 'Stories', 'LocationStories'].map(what => `GET /${what}/forLocation/${guid}`);
+  const there = stone('there', 2, { parentInvGuid: CELLAR });
+  const cellar = { id: idOf(CELLAR), key: 'startLocation', name: 'Start Location' };
+  const fight = async (options: Parameters<typeof open>[1] = {}) => {
+    const w = await open([ghoul(PLAYER), there, axe(inBag)], { is3d, optimistic, ...options });
+    await w.save.whenPrefetched();
+    w.s.calls.length = 0;
+    w.world.isDeadly = true;
+    const lying = (): string[] => w.save.inventory.list('place').map(i => i.id);
+    return { ...w, lying };
+  };
+  /** The save as another tab, or an earlier visit of the page, left it. */
+  const beaten = (world: () => World): Record<string, never> => {
+    Object.assign(world(), { place: CELLAR, isBeaten: true });
+    return {};
+  };
+
+  it('the result and the save have the place; its row is read from the maps', async () => {
+    const w = await fight();
+    const [move] = await w.save.foeTurn();
+    expect(move.result).toMatchObject({ status: 'awarded', place: cellar });
+    expect(move.result.changes.map(c => c.key)).not.toContain('startLocation');
+    expect([w.save.place, w.lying(), w.save.foes()]).toEqual([cellar, ['there'], []]);
+    await w.save.whenPrefetched();
+    expect(w.s.routes()).toEqual(['POST /Processes', 'GET /GameState/1', 'GET /LocationMaps/forGame/579', 'GET /LocationNodes/forMap/7', ...readsOf(CELLAR)]);
+    expect(w.save.peek({ id: idOf(CELLAR), key: undefined, name: '' })?.items.map(i => i.id)).toEqual(['there']);
+  });
+
+  it('reads the save again without reading the maps again', async () => {
+    const w = await fight();
+    await w.save.foeTurn();
+    w.save['stale'] = true;
+    w.s.calls.length = 0;
+    await w.save.catchUp();
+    expect([w.save.place, w.lying()]).toEqual([cellar, ['there']]);
+    expect(w.s.routes()).toEqual(['GET /GameState/1', `GET /Inventories/forLocation/${CELLAR}`, 'GET /Processes/updateProcesses']);
+  });
+
+  it('a save that is opened in that state', async () => {
+    const w = await fight({ routes: beaten });
+    expect([w.save.place, w.lying()]).toEqual([cellar, ['there']]);
+    w.save.savePosition({ x: 1, y: 2 });
+    expect(w.save.position).toMatchObject({ x: 1, y: 2 });
+  });
+
+  it('a defeat in another tab', async () => {
+    const w = await fight();
+    beaten(() => w.world);
+    w.save['stale'] = true;
+    await w.save.catchUp();
+    expect([w.save.place, w.lying()]).toEqual([cellar, ['there']]);
+  });
+
+  it('an answer that is lost there is found in the save', async () => {
+    const w = await fight({ routes: beaten });
+    w.fates.push(act => (act(), jsonResponse(400, {})));
+    expect(await w.save.pickUp('there')).toMatchObject({ status: 'awarded', changes: [{ delta: 2 }] });
+    expect([w.lying(), w.bag()]).toEqual([[], expect.arrayContaining([expect.stringMatching(/^server-\d+:2$/)])]);
+  });
+
+  it('of several maps, the one with the place may be the last', async () => {
+    const w = await fight();
+    w.world.visits[FAR] = 1;
+    w.world.wakesIn = FAR_END;
+    expect((await w.save.foeTurn())[0].result.place?.id).toBe(idOf(FAR_END));
+    expect(w.s.routes().filter(r => r.includes('Map'))).toEqual(['GET /LocationMaps/forGame/579', 'GET /LocationNodes/forMap/7', 'GET /LocationNodes/forMap/8']);
+  });
+
+  it.each(['GET /LocationMaps/forGame/579', 'GET /LocationNodes/forMap/7'])('the result is not lost when %s fails; the next call reads it', async route => {
+    const w = await fight();
+    const real = w.s.answer(route);
+    w.s.set(route, () => jsonResponse(500, {}));
+    expect((await w.save.foeTurn())[0].result).toMatchObject({ status: 'awarded' });
+    expect(w.world.isBeaten).toBe(true);
+    w.s.set(route, real);
+    await w.save.catchUp();
+    expect([w.save.place, w.lying()]).toEqual([cellar, ['there']]);
+  });
+
+  it('a map that does not have the row either: the game goes on', async () => {
+    const w = await fight({ routes: () => ({ 'GET /LocationNodes/forMap/7': () => data([]) }) });
+    const [move] = await w.save.foeTurn();
+    expect([move.result.status, move.result.place, w.save.place, w.lying()]).toEqual(['awarded', undefined, undefined, ['there']]);
+  });
+});
+
+describe.each([false, true])('a defeat into a place that was never visited, and `layout()` was read (optimistic: %s)', optimistic => {
+  const beat = async (w: Opened) => {
+    w.world.isDeadly = true;
+    return (await w.save.foeTurn())[0].result;
+  };
+
+  it('its row is known, so nothing more is read', async () => {
+    const w = await walkable([ghoul(PLAYER)], { optimistic });
+    expect((await beat(w)).place?.id).toBe(idOf(CELLAR));
+    expect(w.reads()).toEqual(['GET /GameState/1', ...['Inventories', 'Stories', 'LocationStories'].map(what => `GET /${what}/forLocation/${CELLAR}`)]);
+  });
+
+  it('and the save cannot be read: the place is known all the same', async () => {
+    const w = await walkable([ghoul(PLAYER), wood('mine', 1)], { optimistic });
+    w.control.isDown = true;
+    expect((await beat(w)).place?.id).toBe(idOf(CELLAR));
+    expect([w.place(), w.here()]).toEqual([idOf(CELLAR), {}]);
+    w.control.isDown = false;
+    expect(await w.enter(CELLAR)).toMatchObject({ status: 'awarded', place: { id: idOf(CELLAR) }, changes: [] });
+  });
+
+  it.each([
+    ['is still there: only that map is read again', [], [8]],
+    ['has left again: a map whose rows are known is not read', [LOC], [9, 8]],
+  ])('on a map that the player had entered and %s', async (_, way, maps) => {
+    const more: Routes = {
+      'GET /LocationMaps/forGame/579': () => data([7, 9, 8].map(locationMapId => ({ locationMapId }))),
+      'GET /LocationNodes/forMap/9': () => data([{ locationNodeId: 5361, nodeType: 2 }]),
+    };
+    const w = await walkable([ghoul(PLAYER)], { optimistic, routes: () => more });
+    const route = 'GET /LocationNodes/forMap/8';
+    const real = w.s.answer(route);
+    w.s.set(route, () => jsonResponse(500, {})); // as when the reading in the background was not done yet
+    for (const guid of [FAR, ...way]) await w.enter(guid);
+    await w.save.whenPrefetched();
+    w.s.set(route, real);
+    w.s.calls.length = 0;
+    w.world.wakesIn = FAR_END;
+    expect((await beat(w)).place?.id).toBe(idOf(FAR_END));
+    expect(w.reads().filter(r => r.includes('Map'))).toEqual(maps.map(map => `GET /LocationNodes/forMap/${map}`));
+  });
+
+  it('in a new session, before waking: the place, and waking is an arrival', async () => {
+    const w = await walkable([ghoul(PLAYER)], {
+      optimistic,
+      routes: world => {
+        Object.assign(world(), { place: CELLAR, isBeaten: true });
+        return {};
+      },
+    });
+    const { place } = w.save;
+    expect(place?.id).toBe(idOf(CELLAR));
+    expect(await w.enter(CELLAR)).toMatchObject({ status: 'awarded', place, changes: [] });
+    expect([w.world.isBeaten, w.world.visits[CELLAR], w.place(), w.undone]).toEqual([false, 1, idOf(CELLAR), []]);
   });
 });
 
@@ -570,7 +714,7 @@ describe.each([false, true])('whatever happens on the way, the save is what the 
       return Math.floor((seed / 2 ** 32) * n);
     };
     const pick = <T>(from: readonly T[]): T => from[random(from.length)];
-    const seen: Record<string, number> = { lost: 0, forgotten: 0, enter: 0, pickUp: 0, drop: 0, move: 0, unplace: 0, brew: 0, travel: 0, attack: 0, defeat: 0, tab: 0, refused: 0, place_changed: 0, place_not_connected: 0, ahead: 0, peeked: 0 };
+    const seen: Record<string, number> = { lost: 0, forgotten: 0, enter: 0, pickUp: 0, drop: 0, move: 0, unplace: 0, brew: 0, travel: 0, attack: 0, defeat: 0, unvisited: 0, tab: 0, refused: 0, place_changed: 0, place_not_connected: 0, ahead: 0, peeked: 0 };
 
     for (let round = 0; round < 300; round++) {
       const rows = [
@@ -635,7 +779,13 @@ describe.each([false, true])('whatever happens on the way, the save is what the 
         else if (step < 18) make('attack', save.run('ghoul.attack'), isKnown);
         else if (step < 19) {
           world.isDeadly = true;
-          calls.push(save.foeTurn().then(moves => void (seen.defeat += moves.filter(m => m.result.place).length), e => void errors.push(e)));
+          world.wakesIn = pick([CELLAR, CELLAR, FAR_END]);
+          calls.push(save.foeTurn().then(moves => {
+            seen.defeat += moves.filter(m => m.result.place).length;
+            if (!world.isBeaten || world.visits[world.place] || save['stale']) return;
+            seen.unvisited++;
+            if (!save.place) problems.push('beaten, and nowhere');
+          }, e => void errors.push(e)));
         } else if (random(2)) {
           world.goTo(pick([LAB, CELLAR, OVERLOOK]));
           seen.tab++;

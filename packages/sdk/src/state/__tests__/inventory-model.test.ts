@@ -87,6 +87,12 @@ describe('applyChanges', () => {
     expect([...r.byGuid.keys()]).toEqual([LOC, P, 'gold']);
   });
 
+  it('keeps the current place at quantity 0, which only means that the player never came there', () => {
+    const r = applyChanges(base(), [change({ ...location, quantity: 0 }, { qtyChg: 0 })], P, LOC);
+    expect(get(r, LOC)?.quantity).toBe(0);
+    expect(get(applyChanges(base(), [change({ ...location, status: EntityStatus.Deleted })], P, LOC), LOC)).toBeUndefined();
+  });
+
   it('removes a Deleted row whatever its quantity', () => {
     const r = applyChanges(base(), [change({ ...wood, quantity: 4, status: EntityStatus.Deleted })], P, LOC);
     expect(get(r, 'wood')).toBeUndefined();

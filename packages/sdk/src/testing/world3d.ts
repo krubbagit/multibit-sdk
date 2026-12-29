@@ -84,8 +84,10 @@ export class World {
   readonly visits: Record<string, number> = { [LOC]: 1 };
   /** Actions that take time and run. */
   readonly running = new Map<string, Row>();
-  /** The next bite beats the player, who wakes in the Cellar. The Ghoul stays where the fight was. */
+  /** The next bite beats the player, who then is in `wakesIn`. The Ghoul stays where the fight was. */
   isDeadly = false;
+  /** As long as the save has a row of it. Else they stay where they are. */
+  wakesIn = CELLAR;
   /** Beaten and not awake again. Any trip wakes them. */
   isBeaten = false;
   /** What the page keeps with the save. */
@@ -103,10 +105,10 @@ export class World {
 
   placeRow = (guid: string): Row => ({
     inventoryGuid: guid, resourceLevelId: guid === OVERLOOK ? contract.resources.overlook.levels[0].id : L579.startLocation,
-    rscType: 13, quantity: this.visits[guid] ?? 1, nodeId: NODES[guid], x: null, y: null,
+    rscType: 13, quantity: this.visits[guid] ?? 0, nodeId: NODES[guid], x: null, y: null,
   });
-  /** The rows of places that the save has. */
-  placeRows = (): Row[] => Object.keys(NODES).filter(guid => this.hasRows(guid)).map(this.placeRow);
+  /** What a read of the save has of places: the row of the one the player is at, and not before the first visit. */
+  placeRows = (): Row[] => [this.placeRow(this.place)].filter(row => row.quantity > 0);
   nodesOf = (map: number): Row[] =>
     Object.keys(NODES).flatMap((guid, i) => (mapOf(guid) === map ? [{ ...layout[i], ...(this.hasRows(guid) && { invItem: this.placeRow(guid) }) }] : []));
   private hasRows = (guid: string): boolean => Object.keys(this.visits).some(seen => mapOf(seen) === mapOf(guid));
@@ -168,7 +170,7 @@ export class World {
         this.isDeadly = false;
         const [before, after] = [{ ...this.player(), quantity: 0, qtyChg: -1 }, { ...foe, parentInvGuid: this.place }];
         this.rows.set(foe.inventoryGuid, after);
-        this.goTo(CELLAR);
+        if (this.hasRows(this.wakesIn)) this.place = this.wakesIn; // which is no visit
         this.isBeaten = true;
         return [before, { ...this.player(), qtyChg: 1 }, after]; // without the row of the place
       }

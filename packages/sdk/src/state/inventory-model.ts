@@ -59,8 +59,8 @@ export function stored(change: InventoryChange, previous: Inventory | undefined)
 /**
  * Merges response deltas. Quantities are ABSOLUTE (a change replaces the stored quantity; `qtyChg`
  * is for toasts), which makes re-applying a delta idempotent. A row is removed at quantity 0 or when
- * Deleted; a negative quantity (unlimited stock) is kept. Rows belonging to another location are
- * ignored. The input model and change objects are never mutated.
+ * Deleted; a negative quantity (unlimited stock) is kept, and so is the current place, whose quantity is its visits.
+ * Rows belonging to another location are ignored. The input model and change objects are never mutated.
  */
 export function applyChanges(
   model: InventoryModel,
@@ -74,7 +74,7 @@ export function applyChanges(
 
   for (const change of changes) {
     const guid = change.inventoryGuid;
-    if (change.status === EntityStatus.Deleted || change.quantity === 0) byGuid.delete(guid);
+    if (change.status === EntityStatus.Deleted || (change.quantity === 0 && guid !== locationInvGuid)) byGuid.delete(guid);
     else if (acceptsParent(change.parentInvGuid)) byGuid.set(guid, stored(change, byGuid.get(guid))); // else another place's item
   }
   return { byGuid };

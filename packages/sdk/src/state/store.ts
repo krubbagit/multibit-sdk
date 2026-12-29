@@ -86,6 +86,11 @@ export class Snapshot implements InventoryView {
     return new Snapshot({ ...this, ...changes });
   }
 
+  /** The same with the row of the place, which the server leaves out of the save before the first visit. */
+  withPlaceRow(row: Inventory): Snapshot {
+    return this.with({ byGuid: new Map(this.byGuid).set(row.inventoryGuid, row) });
+  }
+
   /** The same with what lies at the place, as a read of the place gave it. */
   withPlace(rows: readonly Inventory[]): Snapshot {
     return this.with(replaceLocation(this, this.locationInvGuid ?? '', rows, this.playerCharInvGuid));

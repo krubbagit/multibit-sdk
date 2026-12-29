@@ -1302,8 +1302,11 @@ export class Save<C extends GameContract> {
     } catch {
       this.stale = true;
       this.isBlind = this.is3d;
-      const items = now && this.places.arriveUnread(now, this.store.confirmed);
-      if (items) this.store.confirmed = this.store.confirmed.withPlace(items);
+      if (!now) return;
+      const row = this.places.rowAt(now);
+      const at = row && !confirmed.row(now) ? confirmed.withPlaceRow(row) : confirmed;
+      const items = this.places.arriveUnread(now, at);
+      this.store.confirmed = items ? at.withPlace(items) : at;
     }
   }
 
@@ -1378,10 +1381,15 @@ export class Save<C extends GameContract> {
     this.isBlind = false;
   }
 
+  /** With what lies at the place, and always with its own row: all that asks where the player is looks for that. */
   private async withPlace(at: Snapshot): Promise<Snapshot> {
     this.assertOpen();
     const place = at.locationInvGuid;
-    return place ? at.withPlace(await this.places.arrive(place, at.row(place), this.store.confirmed)) : at;
+    if (!place) return at;
+    const known = at.row(place);
+    const row = known ?? (await this.places.findRow(place, () => this.assertOpen()));
+    const items = await this.places.arrive(place, row, this.store.confirmed);
+    return (known || !row ? at : at.withPlaceRow(row)).withPlace(items);
   }
 
   private describe(p: Process, at: Snapshot): RunningProcess<C> {
