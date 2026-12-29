@@ -4,11 +4,15 @@
 import { EntityStatus, FAILED_PROCESS_FALLBACK_MESSAGE, ProcessType, ResourceType, WorkflowType, newGuid } from './domain';
 import type { Guid, Inventory, InventoryChange, Process, StartProcessRequest } from './domain';
 import { hasSpace, isContainerContent, spaceNeeded, spaceUsed, type Holder } from './rules/capacity';
+import { isPlaced, type Point } from './placement';
 import type { ConfigIndex } from './rules/config-index';
 import { isLive, type InventoryView } from './rules/view';
 import type { Reason } from './save';
 
-export type TransferKind = 'pickUp' | 'drop' | 'put' | 'take';
+export type TransferKind = 'pickUp' | 'drop' | 'put' | 'take' | 'move' | 'unplace';
+
+/** One that leaves the thing at its place. */
+export const isWithin = (kind: TransferKind): boolean => kind === 'move' || kind === 'unplace';
 
 export interface TransferOrder {
   readonly kind: TransferKind;
@@ -17,6 +21,8 @@ export interface TransferOrder {
   readonly chest?: Guid;
   /** The whole stack when left out, and always for a unique thing. */
   readonly quantity?: number;
+  /** Where a `drop` or a `move` puts it. */
+  readonly point?: Point;
 }
 
 export interface ReadyTransfer {
@@ -24,24 +30,31 @@ export interface ReadyTransfer {
   readonly request: StartProcessRequest;
 }
 
-const WORKFLOW = { pickUp: WorkflowType.Pickup, drop: WorkflowType.Drop, put: WorkflowType.Manage, take: WorkflowType.Manage } as const;
+/** The others are `Manage`. */
+const WORKFLOW: { readonly [kind in TransferKind]?: WorkflowType } = { pickUp: WorkflowType.Pickup, drop: WorkflowType.Drop };
 const NOT_THERE = {
   pickUp: 'That is not here.',
   drop: 'You do not carry that.',
   put: 'You do not carry that.',
   take: 'That is not in a chest here.',
+  move: 'That is not here.',
+  unplace: 'That is not here.',
 } as const;
 const NOT_MOVABLE = {
   pickUp: 'cannot be picked up',
   drop: 'cannot be dropped',
   put: 'cannot be put in a chest',
   take: 'cannot be taken out',
+  move: 'cannot be moved',
+  unplace: 'cannot be moved',
 } as const;
 
 /**
  * Whether the game lets the player move this kind of thing. It marks what can be picked up (`canTx`) and what must stay
  * in the bag (`noDrop`). For a chest only the type counts, as in the built-in client. A token goes one way: games
  * use tokens to remember things, so they are not put away, but one that lies in a chest must be able to leave it.
+ * Within a place of a 3D game (`canDrag`) the rule is that of the built-in client too, which a way out and a person are
+ * no part of. What stands nowhere yet may always be put somewhere.
  */
 export function isMovable(kind: TransferKind, row: Inventory, index: ConfigIndex): boolean {
   const level = index.level(row.resourceLevelId);
@@ -49,6 +62,10 @@ export function isMovable(kind: TransferKind, row: Inventory, index: ConfigIndex
     return !!level && isContainerContent(level.rscType) && (kind === 'take' || level.rscType !== ResourceType.Token);
   }
   const meta = index.resource(row.rscId)?.meta ?? index.resource(level?.resourceId ?? -1)?.meta;
+  if (isWithin(kind)) {
+    const canDrag = meta?.canDrag === 1 && level?.rscType !== ResourceType.Navigation && level?.rscType !== ResourceType.Npc;
+    return !!index.config.is3d && (canDrag || (kind === 'move' && !isPlaced(row, true)));
+  }
   return meta?.canTx === 1 && (kind === 'pickUp' || meta.noDrop !== 1);
 }
 
@@ -97,7 +114,8 @@ export function planTransfer(
   };
 
   const row = find(order.item);
-  const from = kind === 'pickUp' ? locationInvGuid : kind === 'take' ? chestAt(row?.parentInvGuid)?.inventoryGuid : playerCharInvGuid;
+  const from =
+    isWithin(kind) || kind === 'pickUp' ? locationInvGuid : kind === 'take' ? chestAt(row?.parentInvGuid)?.inventoryGuid : playerCharInvGuid;
   if (!row || !isLive(row) || !from || !playerCharInvGuid || !locationInvGuid || row.parentInvGuid !== from || row.inShop || row.inventoryGuid === playerCharInvGuid) {
     return { code: 'target_missing', message: NOT_THERE[kind] };
   }
@@ -111,7 +129,8 @@ export function planTransfer(
   const unique = index.resource(index.level(row.resourceLevelId)?.resourceId ?? -1)?.isUnique;
   const quantity = (unique ? undefined : order.quantity) ?? row.quantity;
   if (quantity > row.quantity) return { code: 'quantity_out_of_range', message: `There are only ${row.quantity}.` };
-  const to = kind === 'drop' ? undefined : (chest ?? find(playerCharInvGuid)); // a place has no limit
+  const isToPlace = isWithin(kind) || kind === 'drop';
+  const to = isToPlace ? undefined : (chest ?? find(playerCharInvGuid)); // a place has no limit
   const refused = to && refusedBy(to, chest ? 'chest' : 'bag', row, quantity, view.items, index);
   if (refused) return refused;
   return {
@@ -119,12 +138,14 @@ export function planTransfer(
     request: {
       processGuid,
       procType: ProcessType.IsTransfer,
-      workflowType: WORKFLOW[kind],
+      workflowType: WORKFLOW[kind] ?? WorkflowType.Manage,
       targetInvGuid: row.inventoryGuid,
-      destParentInvGuid: kind === 'drop' ? locationInvGuid : (chest?.inventoryGuid ?? playerCharInvGuid),
+      destParentInvGuid: isToPlace ? locationInvGuid : (chest?.inventoryGuid ?? playerCharInvGuid),
       playerInvGuid: playerCharInvGuid,
       locationInvGuid,
       quantity,
+      ...order.point,
+      ...(kind === 'unplace' && { unplace: true }),
     },
   };
 }

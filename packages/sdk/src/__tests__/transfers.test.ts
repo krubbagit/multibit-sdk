@@ -3,7 +3,8 @@ import { EntityStatus, ProcessType, ResourceType, WorkflowType } from '../domain
 import type { Inventory } from '../domain';
 import { FAILED_PROCESS_FALLBACK_MESSAGE } from '../domain/process-outcome';
 import { LOC, PLAYER, inv, makeView, proc, synthetic } from '../rules/__tests__/helpers';
-import { planTransfer, transferRefusal, withoutOtherSide, type TransferKind, type TransferOrder } from '../transfers';
+import { buildConfigIndex } from '../rules/config-index';
+import { isMovable, planTransfer, transferRefusal, withoutOtherSide, type TransferKind, type TransferOrder } from '../transfers';
 
 const { config, idx: index } = synthetic();
 /** Levels of the synthetic game. The Pebble and the Quest Token (which must stay in the bag) can be moved. */
@@ -227,5 +228,70 @@ describe('planTransfer', () => {
   it('an overfull bag takes nothing more, also not what needs no space', () => {
     expect(code('pickUp', here(LEVEL.questToken), [bag(LEVEL.stew, { quantity: 10 })])).toBe('ok');
     expect(code('pickUp', here(LEVEL.questToken), [bag(LEVEL.stew, { quantity: 11 })])).toBe('no_space');
+  });
+});
+
+describe('planTransfer in a 3D game', () => {
+  const in3d = buildConfigIndex({ ...config, is3d: true });
+  const player = inv({ inventoryGuid: PLAYER, resourceLevelId: LEVEL.hero, parentInvGuid: LOC });
+  const row = (resourceLevelId: number, parentInvGuid: string, partial: Partial<Inventory> = {}) => inv({ inventoryGuid: 'item', resourceLevelId, parentInvGuid, x: 1, y: 2, ...partial });
+  const plan = (kind: TransferKind, item: Inventory, more: Partial<TransferOrder> = {}, others: Inventory[] = []) =>
+    planTransfer({ kind, item: 'item', ...more }, makeView([player, item, ...others]), in3d, () => 'It', 'guid-1');
+  const request = {
+    processGuid: 'guid-1', procType: ProcessType.IsTransfer, workflowType: WorkflowType.Manage,
+    targetInvGuid: 'item', destParentInvGuid: LOC, playerInvGuid: PLAYER, locationInvGuid: LOC, quantity: 3,
+  };
+  const point = { locX: 0, locY: -1.5, locZ: 0, locRot: 90 };
+  // The game lets the player pick the Pebble up. These two may be moved about, the chest only that.
+  resourceOf(LEVEL.pebble).meta = { canTx: 1, canDrag: 1 };
+  resourceOf(LEVEL.box).meta = { canDrag: 1 };
+
+  it('drop: with a point, and without one the request is as it was', () => {
+    const bag = row(LEVEL.pebble, PLAYER, { quantity: 3 });
+    const drop = { ...request, workflowType: WorkflowType.Drop };
+    expect(plan('drop', bag, { point })).toStrictEqual({ row: bag, request: { ...drop, ...point } });
+    expect(plan('drop', bag, { quantity: 2 })).toStrictEqual({ row: bag, request: { ...drop, quantity: 2 } });
+  });
+
+  it('move and unplace: the whole stack, to the place it is at', () => {
+    const here = row(LEVEL.pebble, LOC, { quantity: 3 });
+    expect(plan('move', here, { point })).toStrictEqual({ row: here, request: { ...request, ...point } });
+    expect(plan('unplace', here)).toStrictEqual({ row: here, request: { ...request, unplace: true } });
+  });
+
+  it('move and unplace refuse what does not lie at the place', () => {
+    for (const kind of ['move', 'unplace'] as const) {
+      for (const item of [row(LEVEL.pebble, PLAYER), row(LEVEL.pebble, 'crate'), row(LEVEL.pebble, LOC, { inShop: true }), row(LEVEL.pebble, LOC, { quantity: 0 })]) {
+        expect(plan(kind, item, {}, [inv({ inventoryGuid: 'crate', resourceLevelId: LEVEL.chest, parentInvGuid: LOC })])).toEqual({ code: 'target_missing', message: 'That is not here.' });
+      }
+      expect(plan(kind, row(LEVEL.pebble, LOC, { quantity: -1 }))).toMatchObject({ code: 'none_left' });
+    }
+  });
+
+  it('a full bag does not matter to them, nor what is in a chest that is moved', () => {
+    const full = inv({ resourceLevelId: LEVEL.stew, parentInvGuid: PLAYER, quantity: 11 });
+    const inside = inv({ resourceLevelId: LEVEL.gold, parentInvGuid: 'item' });
+    expect(plan('move', row(LEVEL.box, LOC), { point }, [full, inside])).toHaveProperty('request');
+  });
+
+  it('only what the game lets the player move about, or what stands nowhere yet', () => {
+    expect(plan('move', row(LEVEL.stew, LOC), { point })).toEqual({ code: 'not_movable', message: 'It cannot be moved.' });
+    expect(plan('unplace', row(LEVEL.stew, LOC))).toEqual({ code: 'not_movable', message: 'It cannot be moved.' });
+    const none = { x: null, y: null };
+    const allowed = (kind: TransferKind, level: number, at: Partial<Inventory> = {}, idx = in3d) => isMovable(kind, row(level, LOC, at), idx);
+    expect([allowed('move', LEVEL.box), allowed('move', LEVEL.box, { x: 0, y: 0 }), allowed('move', LEVEL.stew, { x: 0, y: 0 }), allowed('move', LEVEL.stew, none)]).toEqual([true, true, false, true]);
+    expect([allowed('unplace', LEVEL.box), allowed('unplace', LEVEL.box, none), allowed('unplace', LEVEL.stew, none)]).toEqual([true, true, false]);
+    expect([allowed('move', LEVEL.box, {}, index), allowed('move', LEVEL.stew, none, index), allowed('unplace', LEVEL.box, {}, index)]).toEqual([false, false, false]);
+  });
+
+  it('never a way out or somebody, whatever their mark says', () => {
+    const level = in3d.level(LEVEL.box)!;
+    const { rscType } = level;
+    for (const type of [ResourceType.Navigation, ResourceType.Npc]) {
+      level.rscType = type;
+      expect(isMovable('move', row(LEVEL.box, LOC), in3d)).toBe(false);
+      expect(isMovable('unplace', row(LEVEL.box, LOC), in3d)).toBe(false);
+    }
+    level.rscType = rscType;
   });
 });

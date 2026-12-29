@@ -5,7 +5,7 @@ import { EntityStatus, ProcessType, ResourceType, SpecType, WorkflowType, classi
 import type { GameConfig, GameState, Guid, Inventory, InventoryChange, Process, ResourceTagDef, WorkflowDef } from './domain';
 import { NOT_CARRIED, canEquip, planEquip, planUnequip, predictSlot, slotsOf, wornIn, type ReadySlot } from './equipment';
 import { BackendError, type BackendErrorKind } from './errors';
-import { placementOf, type Frame, type Placement } from './placement';
+import { placementOf, pointOf, standsAt, type Frame, type Placement, type Spot } from './placement';
 import { Places, type PlaceLoading } from './places';
 import type { GameBackend } from './port';
 import { predictRun, predictTransfer } from './predict';
@@ -21,7 +21,7 @@ import { effectiveTags, missingRequirements, specParentInvGuid } from './rules/r
 import { isLive } from './rules/view';
 import { buildStartRequest } from './start-request';
 import { SaveStore, collectChanges, looksSame, placeAfter, type Snapshot } from './state/store';
-import { isMovable, isUsableChest, planTransfer, transferRefusal, withoutOtherSide, type ReadyTransfer, type TransferOrder } from './transfers';
+import { isMovable, isUsableChest, isWithin, planTransfer, transferRefusal, withoutOtherSide, type ReadyTransfer, type TransferKind, type TransferOrder } from './transfers';
 import { compact } from './wire-util';
 
 /** Where an item is: carried by the player, lying at the current place, or on sale. */
@@ -67,6 +67,11 @@ export interface Item<C extends GameContract> {
    * without one, and never for what is carried, worn or in a chest.
    */
   readonly placement?: Placement;
+  /**
+   * Set on something at the place that `save.move` would put somewhere else, in a 3D game only. It is about the kind of
+   * thing and not a sign to draw it: a quest or a token that has no position has it too.
+   */
+  readonly canMove?: true;
   /** For an `<img>`. The image host sends no CORS headers, so a canvas that draws it cannot be read back. */
   readonly imageUrl?: string;
   /** Finished: a quest stage that was turned in, or a foe that was beaten. */
@@ -124,7 +129,7 @@ export interface StatChange<C extends GameContract> {
 /**
  * Why an action did not happen. SDK checks give `in_progress`, `target_missing`, `cooldown`,
  * `missing_requirement`, `missing_gear`, `no_foe`, `in_fight`, `already_done` and `automatic`; a refusal by the server gives its own code (`SaveBusy`,
- * `SlotFull`, `quantity_out_of_range`, ...) or `rejected`. Moving something (`pickUp`, `drop`, `put`, `take`) can also give
+ * `SlotFull`, `quantity_out_of_range`, ...) or `rejected`. Moving something (`pickUp`, `drop`, `put`, `take`, `move`, `unplace`) can also give
  * `not_movable`, `no_space`, `container_not_empty`, `none_left`, `destination_not_found` and `transfer_failed`. `equip` and
  * `unequip` can give `no_such_slot`, `item_does_not_fit`, `slot_full`, `already_equipped`, `not_equipped` and `equip_refused`.
  * With `optimistic` there are `not_sent` (a call before it did not get through) and `queue_full` (50 calls wait). A newer
@@ -258,13 +263,13 @@ export interface SaveChange {
 
 /** Only with `optimistic`: a call that was accepted and then did not happen. */
 export interface Rollback {
-  readonly call: 'run' | 'pickUp' | 'drop' | 'put' | 'take' | 'equip' | 'unequip';
+  readonly call: 'run' | TransferKind | 'equip' | 'unequip';
   /** The action key or the item id the call was given. */
   readonly subject: string;
   /**
    * As in the result; for a call that threw, `code` is that of the error, or its `kind`. With `unconfirmed` an answer was
-   * lost and it is not known whether the call happened, so do not repeat it without asking the player. Only `equip` and
-   * `unequip` are safe to repeat.
+   * lost and it is not known whether the call happened, so do not repeat it without asking the player. Only `equip`,
+   * `unequip`, `move` and `unplace` are safe to repeat.
    */
   readonly reason: Reason;
 }
@@ -704,11 +709,11 @@ export class Save<C extends GameContract> {
 
   /**
    * With `isForPlace`, refuses the call when the player is somewhere else by its turn. When what is shown is known to be
-   * out of date, it takes the place it has then.
+   * out of date, it takes the place it has then, unless the call has a point (`hasPoint`): that is one in the place shown.
    */
-  private fromHere(plan: Checked<C>['plan'], isForPlace: boolean): Checked<C>['plan'] {
+  private fromHere(plan: Checked<C>['plan'], isForPlace: boolean, hasPoint?: boolean): Checked<C>['plan'] {
     const { locationInvGuid } = this.store.shown;
-    return !isForPlace || this.stale ? plan : at => (at.locationInvGuid === locationInvGuid ? plan(at) : PLACE_CHANGED);
+    return !isForPlace || (this.stale && !hasPoint) ? plan : at => (at.locationInvGuid === locationInvGuid ? plan(at) : PLACE_CHANGED);
   }
 
   /**
@@ -1211,9 +1216,9 @@ export class Save<C extends GameContract> {
       return { ...base, status: 'failed', ...nothing, reason: { code: 'rejected', message: outcome.message } };
     }
     // The place counts its visits, which is nothing the player got.
-    const rows = all.filter(row => row.inventoryGuid !== arrived);
-    const changes = this.changes(moved ? withoutOtherSide(rows, moved) : rows);
-    const got = { changes, stories: this.storiesGot(rows), stats: this.statChanges(rows), finished: this.finished(rows) };
+    const others = all.filter(row => row.inventoryGuid !== arrived);
+    const rows = moved ? withoutOtherSide(others, moved) : others;
+    const got = { changes: this.changes(rows), stories: this.storiesGot(rows), stats: this.statChanges(rows), finished: this.finished(rows) };
     const place = this.placeOf(arrived, this.store.confirmed);
     const message = p.warnMsg ?? p.infoMsg;
     if (p.status === EntityStatus.Cancelled) {
@@ -1338,6 +1343,7 @@ export class Save<C extends GameContract> {
       ...this.look(i),
       ...(stands ? this.standing(i) : {}),
       ...(where === 'place' && isMovable('pickUp', i, index) ? { canPickUp: true as const } : {}),
+      ...(where === 'place' && isMovable('move', i, index) ? { canMove: true as const } : {}),
       ...(where === 'player' && isMovable('drop', i, index) ? { canDrop: true as const } : {}),
       ...(where === 'player' && isMovable('put', i, index) ? { canPut: true as const } : {}),
       ...(where === 'chest' && isMovable('take', i, index) ? { canTake: true as const } : {}),
@@ -1374,9 +1380,30 @@ export class Save<C extends GameContract> {
     return this.transfer({ kind: 'pickUp', item: idOf(item), quantity: options.quantity });
   }
 
-  /** Leaves something from the bag at the current place: all of the stack, or `quantity` of it. */
-  drop(item: Item<C> | string, options: { quantity?: number } = {}): Promise<ActionResult<C>> {
-    return this.transfer({ kind: 'drop', item: idOf(item), quantity: options.quantity });
+  /**
+   * Leaves something from the bag at the current place: all of the stack, or `quantity` of it. In a 3D game `at` says where,
+   * relative to the place, as `placement` does; `fromThree` of `@multibit/sdk/coords` makes such a spot. Without it the thing
+   * lies there without a position. What is dropped at a spot never joins another stack.
+   */
+  drop(item: Item<C> | string, { quantity, at }: { quantity?: number; at?: Spot } = {}): Promise<ActionResult<C>> {
+    return this.transfer({ kind: 'drop', item: idOf(item), quantity }, at);
+  }
+
+  /**
+   * Puts something that stands at the current place on another spot there, the whole stack. Without a `yaw` it keeps its turn.
+   * Only in a 3D game, and for what has `canMove`. The result has no `changes`. Safe to call again after an error: it
+   * says how it should be, so it cannot happen twice.
+   */
+  move(item: Item<C> | string, at: Spot): Promise<ActionResult<C>> {
+    return this.transfer({ kind: 'move', item: idOf(item) }, at);
+  }
+
+  /**
+   * Takes the position away from something at the current place. It stays there, without a `placement`. Only in a 3D game.
+   * As with `move`, the result has no `changes`, and it is safe to call again after an error.
+   */
+  unplace(item: Item<C> | string): Promise<ActionResult<C>> {
+    return this.transfer({ kind: 'unplace', item: idOf(item) });
   }
 
   /** Stores something from the bag in a chest at the place or in the bag: all of the stack, or `quantity` of it. */
@@ -1390,13 +1417,15 @@ export class Save<C extends GameContract> {
   }
 
   /** These are transfers, not workflows: the row changes its parent, as in the built-in client. */
-  private transfer(order: TransferOrder): Promise<ActionResult<C>> {
+  private transfer(order: TransferOrder, at?: Spot): Promise<ActionResult<C>> {
     return attempt(() => {
       const { kind, item, chest, quantity } = order;
       assertQuantity(quantity ?? 1);
+      if (!this.is3d && (at || isWithin(kind))) throw new BackendError('precondition', 'This is not a 3D game.');
+      const point = at || kind === 'move' ? pointOf(at) : undefined;
       const guid = newGuid();
       return this.submit(
-        this.fromHere(at => this.planMove({ ...order, item: this.real(item), chest: this.real(chest) }, at, guid), kind === 'drop'),
+        this.fromHere(view => this.planMove({ ...order, point, item: this.real(item), chest: this.real(chest) }, view, guid), kind === 'drop', !!point),
         () => (this.optimistic ? undefined : item),
         [kind, item],
       );
@@ -1427,17 +1456,23 @@ export class Save<C extends GameContract> {
     );
   }
 
-  /** The result of a move whose answer was lost, when the save tells that it happened: what was moved is gone, or less. */
+  /**
+   * The result of a move whose answer was lost, when the save tells that it happened: what was moved is gone, or less. When
+   * it was to stay at the place: it stands where it should.
+   */
   private found(ready: ReadyTransfer): ActionResult<C> | undefined {
     const { confirmed } = this.store;
     const { row, request } = ready;
     const { quantity, destParentInvGuid: to } = request;
     const now = confirmed.row(row.inventoryGuid);
-    if (now && now.parentInvGuid === row.parentInvGuid && now.quantity > row.quantity - quantity) return undefined;
+    const stays = to === row.parentInvGuid;
+    const isMissing = !now || now.parentInvGuid !== row.parentInvGuid;
+    if (stays ? isMissing || !standsAt(now, request) : !isMissing && now.quantity > row.quantity - quantity) return undefined;
     if (!confirmed.row(row.parentInvGuid ?? '')) return undefined; // somewhere else by now, where it cannot be seen
-    this.landed(ready, confirmed.items);
+    // Others of its kind can be there, and only one of them is where the request says.
+    this.landed(ready, confirmed.items.filter(i => !this.is3d || standsAt(i, request)));
     const { playerCharInvGuid: parentInvGuid } = confirmed;
-    const changes = [{ ...row, parentInvGuid, qtyChg: to === parentInvGuid ? quantity : -quantity }];
+    const changes = stays ? [] : [{ ...row, parentInvGuid, qtyChg: to === parentInvGuid ? quantity : -quantity }];
     return this.result({ ...request, status: EntityStatus.Awarded, changes } as Process, quantity, undefined, changes, ready);
   }
 
