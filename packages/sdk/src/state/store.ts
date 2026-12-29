@@ -156,7 +156,7 @@ export class SaveStore {
     const { playerCharInvGuid } = this.confirmed;
     // Travel: the player's own row names the new place, whose rows must not be taken for "elsewhere".
     const locationInvGuid = placeAfter(changes, playerCharInvGuid) ?? this.confirmed.locationInvGuid;
-    const { byGuid } = applyChanges(this.confirmed, changes, playerCharInvGuid, locationInvGuid).model;
+    const { byGuid } = applyChanges(this.confirmed, changes, playerCharInvGuid, locationInvGuid);
     this.confirmed = this.confirmed.with({ byGuid, locationInvGuid });
   }
 

@@ -3,24 +3,9 @@
 
 import { EntityStatus } from '../domain';
 import type { GameState, Guid, Inventory, InventoryChange } from '../domain';
-import { scopeOf, type Scope } from '../rules/view';
 
 export interface InventoryModel {
   readonly byGuid: ReadonlyMap<Guid, Inventory>;
-}
-
-export interface LevelUp {
-  inventoryGuid: Guid;
-  name?: string;
-  level: number;
-}
-
-export interface ApplyResult {
-  model: InventoryModel;
-  changedScopes: ReadonlySet<Scope>;
-  removed: Guid[];
-  added: Guid[];
-  levelUps: LevelUp[];
 }
 
 export function modelFromState(state: GameState): InventoryModel {
@@ -76,43 +61,17 @@ export function applyChanges(
   changes: readonly InventoryChange[],
   playerCharInvGuid: Guid,
   locationInvGuid: Guid | undefined,
-): ApplyResult {
+): InventoryModel {
   const byGuid = new Map(model.byGuid);
-  const changedScopes = new Set<Scope>();
-  const removed: Guid[] = [];
-  const added: Guid[] = [];
-  const levelUps: LevelUp[] = [];
-
   const acceptsParent = (parent: Guid | undefined): boolean =>
     parent === undefined || parent === playerCharInvGuid || parent === locationInvGuid || byGuid.has(parent);
 
   for (const change of changes) {
     const guid = change.inventoryGuid;
-    const previous = byGuid.get(guid);
-
-    if (change.status === EntityStatus.Deleted || change.quantity === 0) {
-      if (previous) {
-        changedScopes.add(scopeOf(previous.parentInvGuid, playerCharInvGuid));
-        changedScopes.add(scopeOf(change.parentInvGuid, playerCharInvGuid));
-        byGuid.delete(guid);
-        removed.push(guid);
-      }
-      continue;
-    }
-
-    if (!acceptsParent(change.parentInvGuid)) continue; // another place's item
-
-    if (previous) changedScopes.add(scopeOf(previous.parentInvGuid, playerCharInvGuid));
-    changedScopes.add(scopeOf(change.parentInvGuid, playerCharInvGuid));
-    byGuid.set(guid, stored(change, previous));
-    if (!previous) added.push(guid);
-
-    if (change.leveledUpTo !== undefined && change.leveledUpTo > 0) {
-      levelUps.push({ inventoryGuid: guid, name: change.name, level: change.leveledUpTo });
-    }
+    if (change.status === EntityStatus.Deleted || change.quantity === 0) byGuid.delete(guid);
+    else if (acceptsParent(change.parentInvGuid)) byGuid.set(guid, stored(change, byGuid.get(guid))); // else another place's item
   }
-
-  return { model: { byGuid }, changedScopes, removed, added, levelUps };
+  return { byGuid };
 }
 
 const hasOrd = (i: Inventory): boolean => Number.isFinite(i.ord) && i.ord > 0;
