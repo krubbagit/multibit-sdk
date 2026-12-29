@@ -24,6 +24,7 @@ describe('applyProcess', () => {
       changes: [{ ...inv({ resourceLevelId: 1 }), qtyChg: 1 }],
       modifiedProcesses: [proc({ processGuid: 'child' })],
       errMsg: 'e',
+      errCode: 'c',
       warnMsg: 'w',
       infoMsg: 'i',
     });
@@ -32,6 +33,7 @@ describe('applyProcess', () => {
     expect(stored.modifiedProcesses).toEqual([]);
     expect(incoming.changes).toHaveLength(1); // the input is untouched
     expect(stored.errMsg).toBeUndefined();
+    expect(stored.errCode).toBeUndefined();
     expect(stored.warnMsg).toBeUndefined();
     expect(stored.infoMsg).toBeUndefined();
   });

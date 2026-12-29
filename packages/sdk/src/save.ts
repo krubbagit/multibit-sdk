@@ -16,7 +16,7 @@ import { effectiveTags, missingRequirements } from './rules/requirements';
 import { scopeOf } from './rules/view';
 import { buildStartRequest } from './start-request';
 import { SaveStore, collectChanges, placeAfter } from './state/store';
-import { isMovable, planTransfer, type TransferKind } from './transfers';
+import { isMovable, planTransfer, transferRefusal, type TransferKind } from './transfers';
 
 /** Where an item is: carried by the player, lying at the current place, or on sale. */
 export type Where = 'player' | 'place' | 'shop';
@@ -76,7 +76,9 @@ export interface StatChange<C extends GameContract> {
 /**
  * Why an action did not happen. SDK checks give `in_progress`, `target_missing`, `cooldown`,
  * `missing_requirement`, `missing_gear`, `no_foe`, `in_fight`, `already_done` and `automatic`; a refusal by the server gives its own code (`SaveBusy`,
- * `SlotFull`, `quantity_out_of_range`, ...) or `rejected`.
+ * `SlotFull`, `quantity_out_of_range`, ...) or `rejected`. Moving something (`pickUp`, `drop`) can also give
+ * `not_movable`, `no_space`, `container_not_empty`, `none_left`, `destination_not_found` and `transfer_failed`. A newer
+ * server can send codes that are not listed here.
  */
 export interface Reason {
   readonly code: string;
@@ -940,7 +942,14 @@ export class Save<C extends GameContract> {
     const before = carried();
     this.starting.add(row.inventoryGuid);
     try {
-      const result = await this.accept(await this.backend.startProcess(request), request.quantity);
+      const answer = await this.backend.startProcess(request);
+      const refusal = transferRefusal(answer);
+      if (refusal) {
+        // Nothing moved, though the local check allowed it: what this page knows may be out of date.
+        this.stale = true;
+        return failed(refusal);
+      }
+      const result = await this.accept(answer, request.quantity);
       if (result.status === 'failed') return result;
       // The answer names rows on both sides of the move. Report it as the player sees it: what the bag gained or lost.
       const delta = carried() - before;

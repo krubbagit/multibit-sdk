@@ -1,8 +1,8 @@
 // Moving something without a workflow: the row changes its parent. Everything that is decided about a move is here,
 // as pure functions; `Save` only sends the request and applies the answer.
 
-import { ProcessType, WorkflowType, newGuid } from './domain';
-import type { Guid, Inventory, StartProcessRequest } from './domain';
+import { EntityStatus, FAILED_PROCESS_FALLBACK_MESSAGE, ProcessType, WorkflowType, newGuid } from './domain';
+import type { Guid, Inventory, Process, StartProcessRequest } from './domain';
 import type { ConfigIndex } from './rules/config-index';
 import type { InventoryView } from './rules/view';
 import type { Reason } from './save';
@@ -62,4 +62,29 @@ export function planTransfer(
       quantity,
     },
   };
+}
+
+/**
+ * The server's codes that come with a sentence for the player. `transfer_failed` is left out on purpose: its text can
+ * be a raw error, as can that of a code which is newer than this version.
+ */
+const CODES_WITH_TEXT: readonly string[] = [
+  'item_not_found',
+  'destination_not_found',
+  'container_not_empty',
+  'no_space',
+  'none_left',
+  'quantity_out_of_range',
+];
+
+/**
+ * Why the server refused a transfer; undefined when it moved. A refusal is an HTTP 200: with a code and status Failed,
+ * or, from an older server, only with a text. Use it on the answer to a transfer only.
+ */
+export function transferRefusal(answer: Pick<Process, 'status' | 'errMsg' | 'errCode'>): Reason | undefined {
+  const text = answer.errMsg?.trim();
+  const code = answer.errCode?.trim();
+  if (answer.status !== EntityStatus.Failed && !text && !code) return undefined;
+  const message = text && (!code || CODES_WITH_TEXT.includes(code)) ? text : FAILED_PROCESS_FALLBACK_MESSAGE;
+  return { code: code === 'item_not_found' ? 'target_missing' : code || 'rejected', message };
 }

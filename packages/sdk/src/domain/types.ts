@@ -250,6 +250,8 @@ export interface Process {
   /** Automatic actions the server started, resumed or ended by itself after this one. Absent when there are none. */
   autoProcesses?: Process[];
   errMsg?: string;
+  /** Why the server refused a transfer. Older servers send only `errMsg`. */
+  errCode?: string;
   warnMsg?: string;
   infoMsg?: string;
   buffedQuantity: number;

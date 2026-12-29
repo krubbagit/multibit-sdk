@@ -463,6 +463,12 @@ describe('startProcess', () => {
     expect(p.errMsg).toBe('Missing required item');
   });
 
+  it('maps the code of a refused transfer', async () => {
+    const refused = { ...wireProc, status: 6, errCode: 'no_space', errMsg: 'Destination has no space.', affectedInventory: [] };
+    const { backend } = await makeLoaded(jsonResponse(200, { data: refused }));
+    expect((await backend.startProcess(req)).errCode).toBe('no_space');
+  });
+
   it('maps a 400 (cooldown) to rejected with the server message', async () => {
     const { backend } = await makeLoaded(jsonResponse(400, { message: 'On cooldown for 12 more seconds' }));
     const e = await errorOf(backend.startProcess(req));
@@ -532,6 +538,7 @@ describe('advanceProcess', () => {
     infoMsg: 'old info',
     warnMsg: 'old warn',
     errMsg: 'old err',
+    errCode: 'old_code',
   };
   const startReq = {
     processGuid: 'proc-1',
@@ -572,7 +579,7 @@ describe('advanceProcess', () => {
       userUnpacking: true,
       affectedInventory: [],
     });
-    for (const k of ['errMsg', 'warnMsg', 'infoMsg', 'serverNow']) expect(k in body, k).toBe(false);
+    for (const k of ['errMsg', 'errCode', 'warnMsg', 'infoMsg', 'serverNow']) expect(k in body, k).toBe(false);
     expect(done.status).toBe(EntityStatus.Awarded);
   });
 

@@ -154,6 +154,30 @@ describe('pick up and drop', () => {
     expect((await save.pickUp(dreamHere.inventoryGuid, { quantity: 5 })).reason?.code).toBe('quantity_out_of_range');
     expect(w.backend.calls).not.toContain('startProcess');
   });
+
+  describe.each([
+    // The first is how a server answers that does not know `errCode`: with the status it was sent, which is none.
+    ['a text only', { status: 0 as EntityStatus }, 'rejected'],
+    ['a code', { status: EntityStatus.Failed, errCode: 'no_space' }, 'no_space'],
+  ])('refused by the server with %s', (_, answer, code) => {
+    const carried = inv({ resourceLevelId: L579.dream, rscType: ResourceType.Lore, quantity: 3, parentInvGuid: PLAYER });
+    const errMsg = 'Destination has no space. Needs 1, 0 free of 20.';
+
+    it.each(['pickUp', 'drop'] as const)('%s is failed, changes nothing, and the save is read again', async kind => {
+      const w = world({ extra: [dreamHere, carried] });
+      w.backend.handlers.startProcess = async req =>
+        proc({ processGuid: req.processGuid, procType: ProcessType.IsTransfer, errMsg, ...answer });
+      const save = await w.saves.new();
+      const held = () => [save.inventory.list(), save.inventory.list('place')];
+      const before = held();
+      const result = await save[kind](kind === 'pickUp' ? dreamHere.inventoryGuid : carried.inventoryGuid);
+      expect(result).toMatchObject({ status: 'failed', changes: [], reason: { code, message: errMsg } });
+      expect(held()).toEqual(before);
+      const loads = w.backend.calls.filter(c => c === 'loadGame').length;
+      await save.catchUp();
+      expect(w.backend.calls.filter(c => c === 'loadGame').length).toBe(loads + 1);
+    });
+  });
 });
 
 describe('run', () => {
@@ -286,6 +310,13 @@ describe('run', () => {
       proc({ processGuid: 'p', status: EntityStatus.Failed, errMsg: 'No.', changes: [change(w.row(L579.gold), { quantity: 1, qtyChg: -29 })] });
     expect(await save.run('wood.buy')).toMatchObject({ status: 'failed', changes: [], reason: { message: 'No.' } });
     expect(save.inventory.count('gold')).toBe(30);
+  });
+
+  it('an action that worked stays awarded, whatever text comes with it', async () => {
+    const w = world();
+    w.backend.handlers.startProcess = async req => proc({ processGuid: req.processGuid, errMsg: 'Left over.', errCode: 'no_space' });
+    const save = await w.saves.new();
+    expect((await save.run('wood.buy')).status).toBe('awarded');
   });
 
   it('a lost answer throws, and the save is read again before it is used', async () => {

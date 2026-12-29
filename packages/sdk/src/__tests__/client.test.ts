@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createClient } from '../client';
 import { BackendError } from '../errors';
 import { generateContract } from '../contract/generate';
-import { PLAYER, L579 } from '../rules/__tests__/helpers';
+import { L579, LOC, PLAYER } from '../rules/__tests__/helpers';
 import { memoryStorage, type StorageAdapter } from '../storage';
 import { game579Raw } from '../testing/config-fixtures';
 import { jsonResponse, makeJwt } from '../testing/fake-fetch';
@@ -192,6 +192,23 @@ describe('the first minute of a front end', () => {
       workflowGuid: contract.actions['wood.buy'].workflowGuid,
       targetInvGuid: 'shop-wood',
     });
+  });
+
+  it.each([
+    ['a text only', { status: 0 }, 'rejected'],
+    ['a code', { status: 6, errCode: 'no_space' }, 'no_space'],
+  ])('a pick-up the server refuses with %s is failed', async (_, answer, code) => {
+    const errMsg = 'Destination has no space. Needs 1, 0 free of 20.';
+    const s = server({
+      [`GET /Inventories/forLocation/${LOC}`]: () =>
+        data([{ inventoryGuid: 'dream', resourceLevelId: L579.dream, quantity: 1, parentInvGuid: LOC }]),
+      'POST /Processes': call => data({ ...JSON.parse(call.body ?? ''), affectedInventory: [], errMsg, ...answer }),
+    });
+    const client = connect(s);
+    await client.players.guest();
+    const save = await client.saves.latestOrNew();
+    expect(await save.pickUp('dream')).toMatchObject({ status: 'failed', changes: [], reason: { code, message: errMsg } });
+    expect(save.inventory.list('place').map(i => i.id)).toEqual(['dream']);
   });
 
   it('a session the server no longer accepts is renewed once, for the same guest', async () => {
