@@ -128,6 +128,7 @@ setInterval(() => {
 | `save.foes()` / `save.foeTurn()` | The foes the player is fighting, and their turn. See Fights. |
 | `save.available()` | The actions that would start now, and how many at most. |
 | `save.on('change', listener)` | Calls the listener after an answer changed what `save` shows. Returns the function that stops it. |
+| `save.on('rollback', listener)` | With `optimistic`: calls the listener when something that was shown did not happen. |
 | `save.pending` | How many calls the server has not answered yet. |
 | `save.processes` | What is running, with `progress`, `remaining`, `due` and `needsCollect`. |
 | `save.inventory` | `count(resource)`, `list('player' \| 'place' \| 'shop')`, `stat(name)`. |
@@ -161,16 +162,76 @@ The SDK sends one call at a time and in the order you made them: `run`, `travel`
 - **A call is checked twice:** when you make it, and again at its turn. One that no longer works by then is `failed` with
   the usual `reason`, and nothing is sent: a `pickUp` made during a trip is `target_missing` after the arrival.
 - **It is checked against what `save` shows now**, not against what a call that still waits will bring. To use something that is
-  still being picked up, `await` the `pickUp` first.
+  still being picked up, `await` the `pickUp` first, or use [`optimistic`](#showing-results-at-once).
 - `run` acts on the thing it would have used when you made the call. If that is gone by its turn, it takes no other.
 - The same thing twice at once is still refused with `in_progress`, and a second `foeTurn()` gives an empty list.
+- `foeTurn` waits for its turn too, so it sees a fight that a call before it starts.
 - `collect` answers at its turn, also when it has nothing to do yet.
 - A call that fails does not stop those behind it. Each one can throw, so catch the error of every call you do not `await`.
 - A request that gets no answer within 30 seconds is given up as `unreachable`. Signing in, reading the game's rules
   and starting a new save have no limit.
-- When another save is opened, the calls that still wait throw `precondition`.
+- When another save is opened, the calls that still wait throw `precondition`. Of two saves opened at the same time the
+  one asked for last is opened; the other call throws `precondition`.
 
 An arrival is shown in one step: `save` stays at the old place until the new one has been read.
+
+## Showing results at once
+
+An answer takes a fraction of a second, which is a long time in a game that draws every frame. With `optimistic: true`
+`save` shows what a call is expected to do on the line after the call, and takes it back if the server says no:
+
+```ts
+const client = createClient({ contract, optimistic: true });
+await client.players.guest();
+const save = await client.saves.latestOrNew();
+
+save.on('change', ({ renamed }) => {
+  renamed?.forEach((id, old) => scene.rename(old, id));
+  scene.sync(save.inventory.list('place'), save.inventory.list(), save.processes);
+});
+save.on('rollback', ({ reason }) => hud.say(reason.message));
+
+function onKeyE(id: string) {                          // the thing the player looks at
+  const item = save.inventory.list('place').find(i => i.id === id);
+  if (item?.canPickUp) void save.pickUp(item);         // gone from the floor on this line
+}
+function store(item: Item<typeof contract>, chest: Item<typeof contract>) {
+  void save.put(item, chest);                          // works at once after a pickUp
+}
+function eachSecond() {
+  for (const p of save.processes) if (p.due && !p.needsCollect) save.collect(p.id).catch(offline);
+}
+```
+
+(`scene`, `hud` and `offline` are yours; `Item` is a type of the SDK.)
+
+**What is shown early:** what `pickUp`, `drop`, `put` and `take` move, the timer of an action that takes time, and what a
+`Craft` action uses up. All of that has `pending: true` until the answer. **What is not:** what an action gives, prices, stats,
+fights and where a trip leads. They come with the answer, so to use what an action makes, `await` it. Never add your own guess.
+
+**When a call did not happen**, `rollback` is told once, with the `call`, its `subject` (the action key or item id you gave) and
+the `reason`. The save has been read again by then, when the server could be reached, and does not show the thing any more.
+`change` follows right after, before the browser draws. A call that depended on the one that failed, such as the `put` of
+something that was not picked up, is taken back in the same step with a `rollback` of its own; its promise settles at its turn.
+A call that is refused on the spot was never shown: its result is `failed` and there is no `rollback`.
+
+**When the connection is bad**, a `run` or a move is sent again after 1, 2, 4, 8 and 16 seconds, also when the save is busy. Nothing
+can happen twice. When the last attempt fails too, or the player is signed out, that call throws, and those that wait are `failed` with
+`not_sent`. Those that give a list (`endTurn`, `foeTurn`, `catchUp`) throw `unreachable` instead. `collect`, `endTurn`, `foeTurn`
+and `catchUp` themselves are not sent again.
+
+Also good to know:
+
+- **Ids.** A new stack has an id of its own until the server gives it one. The old id keeps working in every call for as long as
+  the save is open. `renamed` tells `change` which id took its place; that can be a stack that was there already.
+- **Promises** still resolve with the server's result. You may forget those of `run`, `travel` and the four moves: a failure is told
+  by `rollback`. Only a mistake in the call itself, such as an unknown action, is reported as unhandled. Catch the errors of the others.
+- **Timers** run from the call. The start the server gives replaces that, so a timer can jump back a little. `collect` on one that is
+  still `pending` waits for its start, and is `failed` with `target_missing` when that was refused.
+- The same action on the same thing is still refused with `in_progress` while the first one waits. Different actions on one thing are not.
+- At most 50 calls wait; the next is `failed` with `queue_full`.
+- What waits is lost when the page is closed or reloaded. Warn the player while `save.pending` is above 0. The next visit shows
+  what the server has.
 
 ## Players with an email
 
@@ -314,7 +375,7 @@ A refusal (not enough gold, on cooldown, server says no) is a normal result: `st
 |---|---|
 | `unreachable` | No answer, half an answer, or none within 30 seconds. The save is read again before its next use, so trying again is safe. |
 | `auth` | Not signed in. Call `players.guest()`, or ask a player with an email to sign in again. |
-| `rejected` | The server refused something other than an action, such as opening a save. |
+| `rejected` | The server refused something other than an action, such as opening a save. With `optimistic` also a save that stayed busy (`code: 'SaveBusy'`). |
 | `not-found` | No such game or save. |
 | `server` | The server failed. |
 | `invalid-response` | The answer was not what the SDK expects. |

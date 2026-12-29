@@ -3,7 +3,8 @@
 For AI coding agents. The README has the full example and the table of calls.
 
 - The server owns the rules. Never compute prices, rewards, odds or timers yourself, and never change
-  inventory in the UI before a call has answered.
+  inventory in the UI before a call has answered. A game that must react at once (3D, drag and drop) uses
+  `createClient({ contract, optimistic: true })`; the SDK then shows the expected result. Never predict anything yourself.
 - Take every name from the contract file. Do not invent action or resource keys, and do not edit the file:
   regenerate it with `npx --no-install multibit contract <gameId> --out <file>`. If it warns about places it could not
   read, tell the user; never ask for a token in chat, they can set `MULTIBIT_TOKEN` themselves.
@@ -16,6 +17,9 @@ For AI coding agents. The README has the full example and the table of calls.
   `reason.message`. They throw a `BackendError` only when the call itself failed.
 - Draw from `save` after every call, or from `save.on('change', draw)`, which is told once per answer. It is not told of time passing
   or of refusals.
+- With `optimistic`: draw from `save` in `save.on('change', ...)`, and show `reason.message` in `save.on('rollback', ...)`. Keep scene objects by item id
+  and move them over with `renamed` from the `change` listener. What an action gives is not shown early: `await` it before using it.
+  See "Showing results at once" in the README.
 - While `save.processes` is not empty, draw every second. Collect a process with `due && !needsCollect` at once,
   and give the player a button when `due && needsCollect`.
 - To move the player, draw a button for each entry of `save.navs()` and call `save.travel(entry)`. Never make up a
@@ -23,7 +27,7 @@ For AI coding agents. The README has the full example and the table of calls.
 - Places load when the player arrives. Leave `places` in `createClient` at its default unless the user wants places read
   ahead; then use `'neighbors'`, and `'all'` only for a small game. `save.peek(place)` can be undefined: handle that.
 - After an arrival, show `save.stories()` (names; there is no player for `doc`). Skip one with `once` that has been shown.
-- Disable buttons while a call is running. The same action twice at once is refused (`in_progress`), so for a stream of
+- Without `optimistic`, disable buttons while a call is running. The same action twice at once is refused (`in_progress`), so for a stream of
   events keep a list and send one `save.run` at a time; `quantity` cannot batch them (it is capped by what the target holds).
 - After a `failed` result with code `nothing_done`, call `save.catchUp()` and draw: the page's numbers were stale.
 - Show prices and rewards from the contract's `inputs` and `outputs`, not from numbers typed into the code.

@@ -7,7 +7,7 @@ What you end up with: three files in your game's folder and about 100 lines of y
 
 ```
 your-game/
-  lib/multibit.global.js           the SDK, one file, no dependencies (about 17 kB gzip)
+  lib/multibit.global.js           the SDK, one file, no dependencies (about 20 kB gzip)
   lib/multibit.sdk.version.txt     which SDK commit that file was built from
   multibit.contract.json           your game's rules by name: resources, actions, places
   index.html                       <script src="./lib/multibit.global.js"></script> before your own script
@@ -85,6 +85,8 @@ show(save.inventory.count('credits'));                // always read numbers fro
   into your code: they would go stale when the rules change.
 - Draw from `save` after every call, or let it tell you: `save.on('change', draw)` runs `draw` after each answer that changed
   something.
+- A game that draws every frame can show moves, timers and used up materials before the server answers:
+  `createClient({ contract, optimistic: true })`. See "Showing results at once" in the README.
 
 ## 5. Where the page may run
 
@@ -139,6 +141,7 @@ A refusal is a normal result: `status: 'failed'` and a `reason` with a `code` an
 | `missing_requirement` | The player cannot pay or lacks a needed item. Decided by the SDK from what it last read; no request is sent | "You need: 60 Credits." |
 | `target_missing` | The thing the action runs on is not at this place or in the bag | |
 | `in_progress` | The same action on the same thing is still being sent | "Already in progress." |
+| `not_sent`, `queue_full` | Only with `optimistic`: a call before it did not get through; 50 calls wait already | |
 | `quantity_out_of_range` | `quantity` is more than the target holds | "Only 1 at a time here." |
 | `nothing_done` | The server did nothing: the page's numbers were out of date (the player spent the money in another tab). The save is read again before the next call; call `save.catchUp()` to show the true numbers at once | "Produced 0 of 1 — not enough inputs." |
 | `rejected`, or a code from the server | The server refused the start | the server's words |
@@ -149,7 +152,7 @@ within 30 seconds, and a CORS refusal.
 ## 9. Check it for real
 
 - First load: the guest and token keys appear in `localStorage`, and your numbers show the game's start values.
-- Earn and spend: the numbers on screen change only after the call answers.
+- Earn and spend: the numbers on screen change only after the call answers (without `optimistic`).
 - Reload: the same numbers come back.
 - A private window: a different player with start values.
 - Open two tabs, spend in one, then spend in the other: you should see a `nothing_done` message and corrected numbers.
