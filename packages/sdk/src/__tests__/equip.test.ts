@@ -104,11 +104,16 @@ function server(extra: Inventory[], optimistic: boolean) {
       return { changes: [{ ...full, tags: player(full.tags[0].value - before).tags, qtyChg: 0 }] };
     }
     const { targetInvGuid, destParentInvGuid: parentInvGuid, quantity } = req;
-    const { slotTagId: _, ...row } = rows.get(targetInvGuid)!;
-    const to = row.resourceLevelId === L.flask ? { ...row, inventoryGuid: `server-${++made}`, parentInvGuid, quantity } : { ...row, parentInvGuid };
-    rows.delete(targetInvGuid);
+    const from = rows.get(targetInvGuid)!;
+    const { slotTagId: _, ...row } = from;
+    const isStack = row.resourceLevelId === L.flask;
+    const onto = isStack ? [...rows.values()].find(i => i.parentInvGuid === parentInvGuid && i.resourceLevelId === L.flask) : undefined;
+    const to = onto ? { ...onto, quantity: onto.quantity + quantity } : { ...row, parentInvGuid, ...(isStack && { inventoryGuid: `server-${++made}`, quantity }) };
+    const left = { ...from, quantity: row.quantity - quantity }; // what is left of a stack stays on
+    if (left.quantity > 0) rows.set(targetInvGuid, left);
+    else rows.delete(targetInvGuid);
     rows.set(to.inventoryGuid, to);
-    const changes: InventoryChange[] = [{ ...row, quantity: 0, qtyChg: -quantity }, { ...to, qtyChg: quantity }, { ...player(), qtyChg: 0 }];
+    const changes: InventoryChange[] = [{ ...left, qtyChg: -quantity }, { ...to, qtyChg: quantity }, { ...player(), qtyChg: 0 }];
     return { procType: ProcessType.IsTransfer, changes };
   };
 
@@ -130,15 +135,23 @@ function server(extra: Inventory[], optimistic: boolean) {
         reject(error);
       },
     });
-    if (!optimistic && auto.on) sent[sent.length - 1].ok();
+    if (auto.decide) auto.decide(sent[sent.length - 1]);
+    else if (!optimistic && auto.on) sent[sent.length - 1].ok();
     return promise;
   };
-  const auto = { on: true };
+  const auto = { on: true, decide: undefined as ((sent: Sent) => void) | undefined };
+  /** A start that comes twice gets the answer of the first time. */
+  const answered = new Map<string, Process>();
+  const once = (req: StartProcessRequest): Process => {
+    const answer = answered.get(req.processGuid) ?? proc({ processGuid: req.processGuid, ...run(req) });
+    answered.set(req.processGuid, answer);
+    return answer;
+  };
   const atPlace = (i: Inventory): boolean => i.inventoryGuid !== PLAYER && (i.parentInvGuid === LOC || i.parentInvGuid === 'chest');
   const all = (): Inventory[] => [...rows.values()].map(i => (i.inventoryGuid === PLAYER ? player() : i));
   const state = (id: number) => sampleState({ gameStateId: id, inventory: all().filter(i => !atPlace(i)) });
   Object.assign(backend.handlers, {
-    startProcess: (req: StartProcessRequest) => request(req, () => proc({ processGuid: req.processGuid, ...run(req) })),
+    startProcess: (req: StartProcessRequest) => request(req, () => once(req)),
     setSlot: (item: Inventory, slotTagId: number | undefined) => request([item.inventoryGuid, slotTagId], () => wear(item, slotTagId)),
     getGameConfig: async () => mapGameConfig(raw),
     newGame: async () => state(42),
@@ -586,5 +599,76 @@ describe.each([false, true])('a countdown the page owns (optimistic: %s)', optim
     expect([d.gauge(), airOf(d.save).value]).toEqual([[50, 150], 150]);
     expect(await d.refill()).toMatchObject({ status: 'awarded', stats: [] });
     expect(d.gauge()).toEqual([150, 150]);
+  });
+});
+
+describe.each([false, true])('whatever gets lost, the page ends up with what the server has (optimistic: %s)', optimistic => {
+  beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
+  afterEach(() => void vi.useRealTimers());
+
+  it('random calls, with random failures before and after the server acted', async () => {
+    let seed = 20261228;
+    const random = (n: number): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return Math.floor((seed / 2 ** 32) * n);
+    };
+    const pick = <T>(from: readonly T[]): T => from[random(from.length)];
+    const seen = { lost: 0, repeated: 0, failed: 0, awarded: 0 };
+
+    for (let round = 0; round < 60; round++) {
+      const floor = { parentInvGuid: LOC };
+      const { save, sent, rows, auto, world } = await open(
+        [tankA(), tankB(floor), thing('charm', L.charm, floor), thing('flasks', L.flask, { ...floor, quantity: 5, rscType: ResourceType.Powerup })],
+        optimistic,
+      );
+      const errors: unknown[] = [];
+      auto.decide = one => {
+        const isStart = !Array.isArray(one.req);
+        const isTransfer = isStart && (one.req as StartProcessRequest).procType === ProcessType.IsTransfer;
+        const chance = random(10);
+        if (chance < 5) return one.ok();
+        seen.lost++;
+        const acted = chance >= 7 && canAct(one);
+        if (chance === 5) one.fail(no('rejected', 'SaveBusy'));
+        else if (chance === 9 && (isTransfer || !isStart)) one.fail(no('rejected'), acted);
+        else one.fail(no(pick(['unreachable', 'server', 'invalid-response'])), acted);
+      };
+      /** An equip that the server would refuse cannot have happened. */
+      const canAct = ({ req }: Sent): boolean => {
+        if (!Array.isArray(req)) return true;
+        const [guid, slot] = req as readonly [string, number | undefined];
+        return rows.has(guid) && (!slot || ![...rows.values()].some(i => i.inventoryGuid !== guid && i.parentInvGuid === PLAYER && i.slotTagId === slot));
+      };
+
+      const calls: Promise<unknown>[] = [];
+      for (let n = 0; n < 8; n++) {
+        const item = pick([...save.inventory.list(), ...save.inventory.list('place').filter(i => i.canPickUp)]);
+        const options = item.quantity > 1 && random(2) ? { quantity: 1 } : {};
+        const make = item.where === 'place' ? () => save.pickUp(item, options) : pick([() => save.equip(item), () => save.unequip(item), () => save.drop(item, options)]);
+        const call = make().then(result => void seen[result.status === 'awarded' ? 'awarded' : 'failed']++, e => void errors.push(e));
+        calls.push(call);
+        if (random(2)) await vi.advanceTimersByTimeAsync(pick([0, 1000, 40_000]));
+      }
+      while (save.pending > 0) await vi.advanceTimersByTimeAsync(40_000);
+      await Promise.all(calls);
+
+      expect(errors.filter(e => !(e instanceof BackendError))).toEqual([]);
+      const things = (['player', 'place'] as const).flatMap(where => save.inventory.list(where));
+      expect([...things, save.player!].filter(i => i.pending)).toEqual([]);
+      const mine = things.filter(i => i.id !== 'pump').map(i => [i.id, i.where, i.quantity, i.slot?.key]).sort();
+      const theirs = [...rows.values()]
+        .filter(i => ![LOC, PLAYER, 'pump'].includes(i.inventoryGuid))
+        .map(i => [i.inventoryGuid, i.parentInvGuid === PLAYER ? 'player' : 'place', i.quantity, i.slotTagId && 'tank'])
+        .sort();
+      expect([round, mine]).toEqual([round, theirs]);
+      const worn = [...rows.values()].some(i => i.slotTagId === TANK && i.resourceLevelId !== L.flask);
+      expect(airOf(save).max).toBe(90 + (worn ? 60 : 0) + (rows.get('charm')!.parentInvGuid === PLAYER ? 20 : 0));
+      expect(airOf(save).value).toBe(world.air);
+      const starts = sent.flatMap(({ req }) => ('processGuid' in req ? [req.processGuid] : []));
+      seen.repeated += starts.length - new Set(starts).size;
+    }
+    // Enough of everything happened for this to mean something.
+    expect(Math.min(seen.lost, seen.awarded, seen.failed)).toBeGreaterThan(30);
+    if (optimistic) expect(seen.repeated).toBeGreaterThan(30);
   });
 });
