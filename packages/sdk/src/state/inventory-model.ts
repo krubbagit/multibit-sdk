@@ -29,7 +29,8 @@ export function modelFromState(state: GameState): InventoryModel {
 
 /**
  * Replaces everything that lives at the location with a fresh `forLocation` read. The player
- * object (whose parent is the location) and every global or player-bag row are kept.
+ * object (whose parent is the location), every global row and all the player carries are kept, also what
+ * is in a carried chest: only the save itself brings those rows, a place read does not.
  */
 export function replaceLocation(
   model: InventoryModel,
@@ -37,11 +38,18 @@ export function replaceLocation(
   rows: readonly Inventory[],
   playerCharInvGuid: Guid,
 ): InventoryModel {
+  const carried = (row: Inventory): boolean => {
+    const seen = new Set<Guid>(); // a row can end up inside itself
+    let at = row.parentInvGuid;
+    while (at !== undefined && at !== playerCharInvGuid && !seen.has(at)) {
+      seen.add(at);
+      at = model.byGuid.get(at)?.parentInvGuid;
+    }
+    return at === playerCharInvGuid;
+  };
   const next = new Map<Guid, Inventory>();
   for (const [guid, row] of model.byGuid) {
-    const keep =
-      guid === playerCharInvGuid || row.parentInvGuid === undefined || row.parentInvGuid === playerCharInvGuid;
-    if (keep) next.set(guid, row);
+    if (guid === playerCharInvGuid || row.parentInvGuid === undefined || carried(row)) next.set(guid, row);
   }
   for (const row of rows) next.set(row.inventoryGuid, row);
   return { byGuid: next };

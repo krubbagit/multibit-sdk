@@ -37,6 +37,35 @@ describe('replaceLocation', () => {
     expect(get(next, 'slot')?.quantity).toBe(0);
   });
 
+  describe('with chests', () => {
+    const chest = (inventoryGuid: string, parentInvGuid: string | undefined) =>
+      inv({ inventoryGuid, resourceLevelId: 91, rscType: ResourceType.Chest, parentInvGuid });
+    const coin = (parentInvGuid: string) => inv({ inventoryGuid: `coin in ${parentInvGuid}`, resourceLevelId: 92, parentInvGuid });
+    const kept = (...rows: Inventory[]) => {
+      const m = modelFromState(state([location, player, ...rows]));
+      return [...replaceLocation(m, LOC, [], P).byGuid.keys()].filter(guid => guid !== LOC && guid !== P);
+    };
+
+    it('keeps what is in a carried chest, and in a chest inside that one', () => {
+      expect(kept(coin('inner'), chest('inner', 'outer'), chest('outer', P), coin('outer'))).toEqual([
+        'coin in inner', 'inner', 'outer', 'coin in outer',
+      ]);
+    });
+
+    it('drops what is in a chest at the place that was left', () => {
+      expect(kept(chest('crate', LOC), coin('crate'))).toEqual([]);
+      expect(kept(coin('a chest nobody knows'))).toEqual([]);
+    });
+
+    it('drops what hangs under a row without a parent, as the place itself is', () => {
+      expect(kept(chest('stall', undefined), coin('stall'))).toEqual(['stall']);
+    });
+
+    it('is not caught in a ring of rows that hold each other', () => {
+      expect(kept(chest('self', 'self'), coin('self'), chest('a', 'b'), chest('b', 'a'))).toEqual([]);
+    });
+  });
+
   it('does not mutate the previous model', () => {
     const m = base();
     replaceLocation(m, LOC, [], P);
@@ -120,6 +149,22 @@ describe('applyChanges', () => {
     const m = modelFromState(state([location, player, chest]));
     const inside = inv({ inventoryGuid: 'coin', resourceLevelId: 92, parentInvGuid: 'chest' });
     expect(get(applyChanges(m, [change(inside)], P, LOC).model, 'coin')).toBeDefined();
+  });
+
+  it('a unique row moved into a chest and out again is one row with the new parent', () => {
+    // The server names it twice: gone from where it was, then the same guid where it is now.
+    const chest = inv({ inventoryGuid: 'chest', resourceLevelId: 91, rscType: ResourceType.Chest, parentInvGuid: LOC });
+    const axe = inv({ inventoryGuid: 'axe', resourceLevelId: 80, parentInvGuid: P });
+    const moved = (from: string, to: string): InventoryChange[] => [
+      change({ ...axe, parentInvGuid: from, quantity: 0 }, { qtyChg: -1 }),
+      change({ ...axe, parentInvGuid: to }, { qtyChg: 1 }),
+    ];
+    const m = modelFromState(state([location, player, chest, axe]));
+    const inside = applyChanges(m, moved(P, 'chest'), P, LOC).model;
+    expect(get(inside, 'axe')).toMatchObject({ parentInvGuid: 'chest', quantity: 1 });
+    const back = applyChanges(inside, moved('chest', P), P, LOC).model;
+    expect(get(back, 'axe')).toMatchObject({ parentInvGuid: P, quantity: 1 });
+    expect(back.byGuid.size).toBe(m.byGuid.size);
   });
 
   it('applies changes in order: a later change to the same row wins', () => {
