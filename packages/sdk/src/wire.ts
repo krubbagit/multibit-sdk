@@ -96,6 +96,18 @@ export function mapInventory(raw: unknown): Inventory {
   });
 }
 
+/**
+ * The PUT body that puts an item on or takes it off. The server reads `slotTagId` and `status` only, and a status other than
+ * the present one would do something else. No key for the slot takes it off. The save's id is compared with the row's.
+ */
+export function toWireSlot(item: Inventory, slotTagId: number | undefined, gameStateId: number): Wire {
+  const { inventoryGuid, resourceLevelId, quantity, parentInvGuid, status } = item;
+  return compact({ gameStateId, inventoryGuid, resourceLevelId, quantity, parentInvGuid, status, slotTagId });
+}
+
+/** The item as it is now, and the other rows that changed with it. */
+export const mapSlotAnswer = (raw: unknown): Inventory[] => [mapInventory(raw), ...list((raw as Wire).affectedInventory).map(mapInventory)];
+
 export function mapInventoryChange(raw: unknown): InventoryChange {
   const w = requireWire(raw, 'inventory change');
   return compact({

@@ -50,6 +50,11 @@ export interface ProcessApi {
 
 export interface WorldApi {
   inventoryForLocation(locationInvGuid: Guid): Promise<Inventory[]>;
+  /**
+   * Puts an item on in a slot, or takes it off with undefined. Gives every row that changed: the item, and the wearer when a
+   * limit of its stats can have changed. The request says how it should be, so sending it twice does no harm.
+   */
+  setSlot(item: Inventory, slotTagId: number | undefined): Promise<Inventory[]>;
   /** Documents of the stories that can start at a place. */
   storiesForLocation(locationInvGuid: Guid): Promise<StoryDoc[]>;
   /** Which stories play on arrival, in order. */

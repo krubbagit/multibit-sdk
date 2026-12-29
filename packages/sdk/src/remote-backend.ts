@@ -29,7 +29,9 @@ import {
   mapGameState,
   mapInventory,
   mapProcess,
+  mapSlotAnswer,
   toWireAdvance,
+  toWireSlot,
   toWireStart,
   wireProcessesIn,
 } from './wire';
@@ -197,6 +199,17 @@ export class RemoteBackend implements GameBackend {
     if (raw === undefined) return [];
     if (!Array.isArray(raw)) throw new BackendError('invalid-response', 'The API returned an invalid inventory list.');
     return raw.map(mapInventory);
+  }
+
+  async setSlot(item: Inventory, slotTagId: number | undefined): Promise<Inventory[]> {
+    this.requireIdentity();
+    const raw = await this.http.sendRequired<unknown>({
+      method: 'PUT',
+      path: `/Inventories/${encodeURIComponent(item.inventoryGuid)}`,
+      body: toWireSlot(item, slotTagId, this.requireGameStateId()),
+      timeoutMs: PLAY_TIMEOUT_MS,
+    });
+    return mapSlotAnswer(raw);
   }
 
   async storiesForLocation(locationInvGuid: Guid): Promise<StoryDoc[]> {

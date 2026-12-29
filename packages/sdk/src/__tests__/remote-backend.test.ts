@@ -3,6 +3,7 @@ import { RemoteBackend } from '../remote-backend';
 import { BackendError } from '../errors';
 import { EntityStatus, ProcessType, WorkflowType } from '../domain';
 import { NULL_GUID } from '../domain';
+import type { Inventory } from '../domain';
 import { deferred } from '../testing/deferred';
 import { emptyResponse, fakeFetch, jsonResponse, localStorage, makeJwt, setToken, testTokens } from '../testing/fake-fetch';
 
@@ -714,6 +715,50 @@ describe('advanceProcess', () => {
   });
 });
 
+describe('setSlot', () => {
+  const tag = { resourceTagId: 1, tagId: 9, value: 1, max: 1 };
+  const wire = { inventoryGuid: 'a/b', resourceLevelId: 501, quantity: 1, parentInvGuid: 'pc-guid', status: 6 };
+  const tank = { ...wire, rscType: 3, rscId: 5, lvl: 1, x: 1, y: 2, ord: 3, inShop: false, slotTagId: 8, name: 'Tank', tags: [tag] } as Inventory;
+  const player = { inventoryGuid: 'pc-guid', parentInvGuid: 'loc', quantity: 1, tags: [{ resourceTagId: 2, tagId: 7, value: 90, max: 150, base: 90 }] };
+  const put = async (slotTagId: number | undefined, response: Response) => {
+    const { backend, calls } = await makeLoaded(response);
+    const outcome = await backend.setSlot(tank, slotTagId).catch((e: unknown) => e as BackendError);
+    return { outcome, calls };
+  };
+
+  it('PUTs what the server reads, with the present status, and gives the row and those it changed', async () => {
+    const { outcome, calls } = await put(9, jsonResponse(200, { data: { ...wire, slotTagId: 9, name: 'Tank', affectedInventory: [player] } }));
+    expect(calls.map(c => [c.method, c.url])).toEqual([['PUT', `${BASE}/Inventories/a%2Fb`]]);
+    expect(JSON.parse(calls[0].body!)).toEqual({ ...wire, gameStateId: 42, slotTagId: 9 });
+    expect(outcome).toMatchObject([
+      { inventoryGuid: 'a/b', slotTagId: 9, name: 'Tank' },
+      { inventoryGuid: 'pc-guid', parentInvGuid: 'loc', tags: [{ value: 90, max: 150, base: 90 }] },
+    ]);
+  });
+
+  it('takes off without the key, and reads an answer without other rows', async () => {
+    const { outcome, calls } = await put(undefined, jsonResponse(200, { data: wire }));
+    expect(JSON.parse(calls[0].body!)).toStrictEqual({ ...wire, gameStateId: 42 });
+    expect(outcome).toHaveLength(1);
+    expect((outcome as object[])[0]).not.toHaveProperty('slotTagId');
+  });
+
+  it.each<[string, Response, object]>([
+    ['a refusal with its code', jsonResponse(400, { message: 'That slot is full.', code: 'slot_full' }), { kind: 'rejected', status: 400, code: 'slot_full', message: 'That slot is full.' }],
+    ['an answer without the row', jsonResponse(200, { data: { affectedInventory: [player] } }), { kind: 'invalid-response' }],
+    ['a wearer without an id', jsonResponse(200, { data: { ...wire, affectedInventory: [{}] } }), { kind: 'invalid-response' }],
+    ['an empty answer', emptyResponse(200), { kind: 'invalid-response' }],
+  ])('throws for %s', async (_, response, error) => {
+    expect((await put(9, response)).outcome).toMatchObject(error);
+  });
+
+  it('sends nothing without an open save', async () => {
+    const { backend, mock } = make();
+    expect((await errorOf(backend.setSlot(tank, 9))).kind).toBe('precondition');
+    expect(mock).not.toHaveBeenCalled();
+  });
+});
+
 describe('endTurn', () => {
   it('GETs Processes/endTurn and maps currentTurn and processes', async () => {
     const { backend, calls } = make(
@@ -825,6 +870,7 @@ describe('token check before calls that need identity', () => {
     ['advanceProcess', b => b.advanceProcess('g', { completedSeconds: 1, userUnpacking: false })],
     ['endTurn', b => b.endTurn()],
     ['inventoryForLocation', b => b.inventoryForLocation('loc')],
+    ['setSlot', b => b.setSlot({} as never, 9)],
   ];
 
   for (const [name, call] of identityCalls) {
@@ -903,6 +949,7 @@ describe('a request that hangs', () => {
     ['inventoryForLocation', b => b.inventoryForLocation('loc')],
     ['storiesForLocation', b => b.storiesForLocation('loc')],
     ['locationStories', b => b.locationStories('loc')],
+    ['setSlot', b => b.setSlot({} as never, 9)],
   ])('%s gives up after 30 seconds', async (_, call) => {
     const outcome = call(await stuck()).then(() => 'answered', (e: BackendError) => e.kind);
     await vi.advanceTimersByTimeAsync(29_999);

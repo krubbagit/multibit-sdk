@@ -67,6 +67,7 @@ export interface FakeBackendHandlers {
   advanceProcess(processGuid: Guid, req: AdvanceProcessRequest): Promise<Process>;
   endTurn(): Promise<EndTurnResult>;
   inventoryForLocation(locationInvGuid: Guid): Promise<Inventory[]>;
+  setSlot(item: Inventory, slotTagId: number | undefined): Promise<Inventory[]>;
   storiesForLocation(locationInvGuid: Guid): Promise<StoryDoc[]>;
   locationStories(locationInvGuid: Guid): Promise<LocationStory[]>;
   mapsOfGame(gameConfigId: number): Promise<number[]>;
@@ -120,6 +121,9 @@ export class FakeBackend implements GameBackend {
       },
       endTurn: async () => ({ currentTurn: 0, processes: [] }),
       inventoryForLocation: async () => [],
+      setSlot: async () => {
+        throw new Error('FakeBackend: no setSlot handler scripted');
+      },
       storiesForLocation: async () => [],
       locationStories: async () => [],
       mapsOfGame: async () => [],
@@ -179,6 +183,10 @@ export class FakeBackend implements GameBackend {
   inventoryForLocation(locationInvGuid: Guid): Promise<Inventory[]> {
     this.record('inventoryForLocation', [locationInvGuid]);
     return this.handlers.inventoryForLocation(locationInvGuid);
+  }
+  setSlot(item: Inventory, slotTagId: number | undefined): Promise<Inventory[]> {
+    this.record('setSlot', [item, slotTagId]);
+    return this.handlers.setSlot(item, slotTagId);
   }
   storiesForLocation(locationInvGuid: Guid): Promise<StoryDoc[]> {
     this.record('storiesForLocation', [locationInvGuid]);

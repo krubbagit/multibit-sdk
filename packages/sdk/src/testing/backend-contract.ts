@@ -16,6 +16,7 @@ export const PORT_METHODS = [
   'advanceProcess',
   'endTurn',
   'inventoryForLocation',
+  'setSlot',
   'storiesForLocation',
   'locationStories',
   'mapsOfGame',
