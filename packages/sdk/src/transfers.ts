@@ -3,16 +3,18 @@
 
 import { EntityStatus, FAILED_PROCESS_FALLBACK_MESSAGE, ProcessType, ResourceType, WorkflowType, newGuid } from './domain';
 import type { Guid, Inventory, Process, StartProcessRequest } from './domain';
-import { hasSpace, isContainerContent, spaceNeeded, spaceUsed } from './rules/capacity';
+import { hasSpace, isContainerContent, spaceNeeded, spaceUsed, type Holder } from './rules/capacity';
 import type { ConfigIndex } from './rules/config-index';
 import { isLive, type InventoryView } from './rules/view';
 import type { Reason } from './save';
 
-export type TransferKind = 'pickUp' | 'drop';
+export type TransferKind = 'pickUp' | 'drop' | 'put' | 'take';
 
 export interface TransferOrder {
   readonly kind: TransferKind;
   readonly item: Guid;
+  /** Where to `put` it. */
+  readonly chest?: Guid;
   /** The whole stack when left out. */
   readonly quantity?: number;
 }
@@ -22,18 +24,47 @@ export interface ReadyTransfer {
   readonly request: StartProcessRequest;
 }
 
-const WORKFLOW = { pickUp: WorkflowType.Pickup, drop: WorkflowType.Drop } as const;
-const NOT_THERE = { pickUp: 'That is not here.', drop: 'You do not carry that.' } as const;
-const NOT_MOVABLE = { pickUp: 'cannot be picked up', drop: 'cannot be dropped' } as const;
+const WORKFLOW = { pickUp: WorkflowType.Pickup, drop: WorkflowType.Drop, put: WorkflowType.Manage, take: WorkflowType.Manage } as const;
+const NOT_THERE = {
+  pickUp: 'That is not here.',
+  drop: 'You do not carry that.',
+  put: 'You do not carry that.',
+  take: 'That is not in a chest here.',
+} as const;
+const NOT_MOVABLE = {
+  pickUp: 'cannot be picked up',
+  drop: 'cannot be dropped',
+  put: 'cannot be put in a chest',
+  take: 'cannot be taken out',
+} as const;
 
-/** The game marks what the player may carry (`canTx`) and what must stay in the bag (`noDrop`). */
+/**
+ * Whether the game lets the player move this kind of thing. It marks what can be picked up (`canTx`) and what must stay
+ * in the bag (`noDrop`). For a chest only the type counts, as in the built-in client. A token goes one way: games
+ * use tokens to remember things, so they are not put away, but one that lies in a chest must be able to leave it.
+ */
 export function isMovable(kind: TransferKind, row: Inventory, index: ConfigIndex): boolean {
-  const meta = index.resource(row.rscId)?.meta ?? index.resource(index.level(row.resourceLevelId)?.resourceId ?? -1)?.meta;
+  const level = index.level(row.resourceLevelId);
+  if (kind === 'put' || kind === 'take') {
+    return !!level && isContainerContent(level.rscType) && (kind === 'take' || level.rscType !== ResourceType.Token);
+  }
+  const meta = index.resource(row.rscId)?.meta ?? index.resource(level?.resourceId ?? -1)?.meta;
   return meta?.canTx === 1 && (kind === 'pickUp' || meta.noDrop !== 1);
 }
 
-/** Why the holder does not take it, by the engine's rules. */
-function refusedBy(holder: Inventory, row: Inventory, quantity: number, items: readonly Inventory[], index: ConfigIndex): Reason | undefined {
+/** A chest the player can use: at the place or in the bag, finished, and with a `cap`. One without is only for show. */
+export function isUsableChest(
+  row: Inventory,
+  { playerCharInvGuid, locationInvGuid }: Pick<InventoryView, 'playerCharInvGuid' | 'locationInvGuid'>,
+  index: ConfigIndex,
+): boolean {
+  const level = index.level(row.resourceLevelId);
+  const inReach = row.parentInvGuid !== undefined && [playerCharInvGuid, locationInvGuid].includes(row.parentInvGuid);
+  return inReach && level?.rscType === ResourceType.Chest && level.cap > 0 && !row.inShop && isLive(row);
+}
+
+/** Why the bag or chest does not take it, by the engine's rules. */
+function refusedBy(to: Inventory, holder: Holder, row: Inventory, quantity: number, items: readonly Inventory[], index: ConfigIndex): Reason | undefined {
   const typeOf = (i: Inventory): ResourceType | undefined => index.level(i.resourceLevelId)?.rscType;
   const holds = (i: Inventory): boolean => {
     const type = typeOf(i);
@@ -42,11 +73,11 @@ function refusedBy(holder: Inventory, row: Inventory, quantity: number, items: r
   if (typeOf(row) === ResourceType.Chest && items.some(holds)) {
     return { code: 'container_not_empty', message: 'Empty it before picking it up.' };
   }
-  const cap = index.level(holder.resourceLevelId)?.cap ?? 0;
-  const used = spaceUsed(holder.inventoryGuid, 'bag', items, index);
-  const needed = spaceNeeded(row, quantity, 'bag', index);
+  const cap = index.level(to.resourceLevelId)?.cap ?? 0;
+  const used = spaceUsed(to.inventoryGuid, holder, items, index);
+  const needed = spaceNeeded(row, quantity, holder, index);
   if (hasSpace(cap, used, needed)) return undefined;
-  return { code: 'no_space', message: `Not enough space: this needs ${needed}, and ${Math.max(0, cap - used)} is free.` };
+  return { code: 'no_space', message: `Not enough space: this needs ${needed} and there is room for ${Math.max(0, cap - used)}.` };
 }
 
 /** Why the move cannot happen, or the request to send. */
@@ -59,18 +90,27 @@ export function planTransfer(
 ): ReadyTransfer | Reason {
   const { kind } = order;
   const { playerCharInvGuid, locationInvGuid } = view;
-  const [from, to] = kind === 'pickUp' ? [locationInvGuid, playerCharInvGuid] : [playerCharInvGuid, locationInvGuid];
-  const row = view.items.find(i => i.inventoryGuid === order.item);
-  if (!row || !isLive(row) || !from || !to || !locationInvGuid || row.parentInvGuid !== from || row.inShop || row.inventoryGuid === playerCharInvGuid) {
+  const find = (guid: Guid | undefined): Inventory | undefined => view.items.find(i => i.inventoryGuid === guid);
+  const chestAt = (guid: Guid | undefined): Inventory | undefined => {
+    const chest = find(guid);
+    return chest && isUsableChest(chest, view, index) ? chest : undefined;
+  };
+
+  const row = find(order.item);
+  const from = kind === 'pickUp' ? locationInvGuid : kind === 'take' ? chestAt(row?.parentInvGuid)?.inventoryGuid : playerCharInvGuid;
+  if (!row || !isLive(row) || !from || !playerCharInvGuid || !locationInvGuid || row.parentInvGuid !== from || row.inShop || row.inventoryGuid === playerCharInvGuid) {
     return { code: 'target_missing', message: NOT_THERE[kind] };
   }
+  const chest = kind === 'put' ? chestAt(order.chest) : undefined;
+  if (kind === 'put' && !chest) return { code: 'destination_not_found', message: 'That is not a chest you can use here.' };
+
   if (!isMovable(kind, row, index)) return { code: 'not_movable', message: `${nameOf(row)} ${NOT_MOVABLE[kind]}.` };
   // A negative quantity is unlimited stock, which the server never moves.
   if (row.quantity < 0) return { code: 'none_left', message: 'There is none of this item left.' };
   const quantity = order.quantity ?? row.quantity;
   if (quantity > row.quantity) return { code: 'quantity_out_of_range', message: `There are only ${row.quantity}.` };
-  const holder = kind === 'pickUp' ? view.items.find(i => i.inventoryGuid === to) : undefined; // a place has no limit
-  const refused = holder && refusedBy(holder, row, quantity, view.items, index);
+  const to = kind === 'drop' ? undefined : (chest ?? find(playerCharInvGuid)); // a place has no limit
+  const refused = to && refusedBy(to, chest ? 'chest' : 'bag', row, quantity, view.items, index);
   if (refused) return refused;
   return {
     row,
@@ -79,7 +119,7 @@ export function planTransfer(
       procType: ProcessType.IsTransfer,
       workflowType: WORKFLOW[kind],
       targetInvGuid: row.inventoryGuid,
-      destParentInvGuid: to,
+      destParentInvGuid: kind === 'drop' ? locationInvGuid : (chest?.inventoryGuid ?? playerCharInvGuid),
       playerInvGuid: playerCharInvGuid,
       locationInvGuid,
       quantity,

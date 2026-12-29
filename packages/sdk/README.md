@@ -120,6 +120,8 @@ setInterval(() => {
 | `save.stories()` | The stories that play on arrival at the current place, in order. |
 | `save.peek(place)` | Another place as last read: `name`, `imageUrl`, `items`. Undefined when it was not read. |
 | `save.pickUp(item)` / `save.drop(item)` | Takes something lying at the place into the bag, or leaves something from the bag there. Items that allow it have `canPickUp` / `canDrop` in `inventory.list`. `{ quantity }` moves part of a stack. |
+| `save.put(item, chest)` / `save.take(item)` | Stores something from the bag in a chest, or takes something out of one. Both take `{ quantity }`. See Chests. |
+| `save.inventory.contents(chest)` | What is in a chest at the place or in the bag. Makes no request. |
 | `save.collect(processId)` | Finishes an action whose time is up. |
 | `save.endTurn()` | Ends the turn in a turn-based game. |
 | `save.player` | The player's character: `level` and `stats` (`{ health: { value, max } }`). |
@@ -141,6 +143,10 @@ Good to know:
   `quantity_out_of_range`. To do one thing many times, call `run` once per time, one after the other.
 - A result with `reason.code` `nothing_done` means the server did nothing because the page was out of date (the player
   spent in another tab). The save is read again before the next call; `save.catchUp()` does it at once.
+- Moving something can fail with `no_space` (the bag or chest is full), `container_not_empty`, `not_movable`,
+  `target_missing`, `destination_not_found`, `none_left`, `quantity_out_of_range` or `transfer_failed`. `canPickUp` is about the
+  kind of thing, so a full bag, or a chest with something in it, is still refused. Show `reason.message`; a newer server
+  can send codes that are not listed here.
 - An input marked `at: 'place'` in the contract must lie at the place; what the player carries does not count.
 
 ## Players with an email
@@ -192,6 +198,33 @@ A quest is an item in the bag: `name` is the current stage and `level` its numbe
 `save.available()` when it can be turned in, which can need a character at the place (`requires` with `at: 'place'`).
 A stage that is turned in stays in the list with `done: true`, and the next one comes as a new item. `result.finished`
 names the quest stages, achievements and foes that a call finished. An achievement is reported only there.
+
+## Chests
+
+A chest that can hold things has `chest: { used, cap }` in `inventory.list('place')`, or in the bag when the player carries
+it. There is nothing to open first: its contents are already known.
+
+```ts
+const chest = save.inventory.list('place').find(i => i.chest);
+if (chest) {
+  drawChest(save.inventory.contents(chest), chest.chest);       // { used: 3, cap: 20 }, in units of space
+  const cell = save.inventory.contents(chest).find(i => i.key === 'powerCell');
+  if (cell) {
+    const result = await save.take(cell);
+    if (result.status === 'failed') say(result.reason!.message); // code 'no_space': "Not enough space: ..."
+  }
+  const foam = save.inventory.list().find(i => i.key === 'sprayFoam' && i.canPut);
+  if (foam) await save.put(foam, chest, { quantity: 1 });
+}
+```
+
+- **A chest with an `Open` action** in the contract, such as `crate.open`: run that first, and show the contents after
+  `awarded`. It can ask for a key or cost something. The server does not enforce this, so it is up to your page.
+- `canPut` marks what can go into a chest and `canTake` what can come out. That can include things that cannot be dropped.
+- What is in a chest is not in `list` or `count`, and no action can use it: `take` it first.
+- A chest can be picked up only when it is empty. One that lies in another chest stays there.
+- Moving part of a stack, or onto another stack, changes ids. Read `contents` and `list` again after each call.
+- `changes` tells what the bag gained or lost.
 
 ## Travel
 

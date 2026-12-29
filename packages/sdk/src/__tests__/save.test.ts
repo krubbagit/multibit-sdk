@@ -234,6 +234,130 @@ describe('pick up and drop', () => {
   });
 });
 
+describe('chests', () => {
+  const crateAt = (parentInvGuid: string) =>
+    inv({ inventoryGuid: 'crate', resourceLevelId: CRATE, rscType: ResourceType.Chest, parentInvGuid });
+  const crate = crateAt(LOC);
+  const shelf = inv({ inventoryGuid: 'shelf', resourceLevelId: SHELF, rscType: ResourceType.Chest, parentInvGuid: LOC });
+  const inCrate = inv({ inventoryGuid: 'crate-lumber', resourceLevelId: L579.lumber, quantity: 3, parentInvGuid: 'crate' });
+  const bagLumber = inv({ inventoryGuid: 'bag-lumber', resourceLevelId: L579.lumber, quantity: 3, parentInvGuid: PLAYER });
+  const axeAt = (parentInvGuid: string) =>
+    inv({ inventoryGuid: 'axe', resourceLevelId: L579.axe1, rscType: ResourceType.Gear, parentInvGuid });
+  const open = async (...extra: Inventory[]) => {
+    const w = world({ config: addChests, extra });
+    /** The rows the server answers the next transfer with. */
+    const answer = (...changes: InventoryChange[]): void => {
+      w.backend.handlers.startProcess = async req =>
+        proc({ processGuid: req.processGuid, procType: ProcessType.IsTransfer, workflowType: WorkflowType.Manage, changes });
+    };
+    return { ...w, answer, save: await w.saves.new() };
+  };
+  const held = (items: readonly { id: string; quantity: number }[]) => items.map(i => [i.id, i.quantity]);
+
+  it.each([['at the place', LOC], ['in the bag', PLAYER]])('shows what is in a chest %s, apart from the rest', async (_, at) => {
+    const { backend, saves, save } = await open(crateAt(at), inCrate);
+    const list = at === LOC ? 'place' : 'player';
+    const check = (s: typeof save): void => {
+      const chest = s.inventory.list(list).find(i => i.chest)!;
+      expect(chest).toMatchObject({ id: 'crate', chest: { used: 3, cap: 5 } });
+      expect(s.inventory.contents(chest)).toMatchObject([{ id: 'crate-lumber', key: 'lumber', quantity: 3, where: 'chest', canTake: true }]);
+      expect([...s.inventory.list(), ...s.inventory.list('place')].map(i => i.id)).not.toContain('crate-lumber');
+      expect(s.inventory.count('lumber')).toBe(0);
+    };
+    check(save);
+    const loaded = await saves.load(42);
+    check(loaded);
+    // Refused, so the save is read again before the next call.
+    backend.handlers.startProcess = async req => proc({ processGuid: req.processGuid, status: EntityStatus.Failed, errCode: 'no_space' });
+    expect((await loaded.take('crate-lumber')).reason?.code).toBe('no_space');
+    await loaded.catchUp();
+    check(loaded);
+  });
+
+  it('has no contents for what is not a chest that holds things', async () => {
+    const onShelf = inv({ resourceLevelId: L579.lumber, parentInvGuid: 'shelf' });
+    const { save, row, backend } = await open(shelf, onShelf);
+    for (const id of ['nope', 'shelf', PLAYER, row(L579.tree).inventoryGuid]) expect(save.inventory.contents(id)).toEqual([]);
+    expect(save.inventory.list('place').find(i => i.id === 'shelf')?.chest).toBeUndefined();
+    expect(backend.calls).not.toContain('startProcess');
+  });
+
+  it('shows a chest in a chest as a thing that stays there', async () => {
+    const inner = { ...crateAt('crate'), inventoryGuid: 'inner' };
+    const { save } = await open(crate, inner);
+    const [item] = save.inventory.contents('crate');
+    expect(item.id).toBe('inner');
+    expect([item.chest, item.canTake, item.canPickUp]).toEqual([undefined, undefined, undefined]);
+    expect(save.inventory.contents('inner')).toEqual([]);
+  });
+
+  it('marks what can be put in a chest', async () => {
+    const dream = inv({ resourceLevelId: L579.dream, rscType: ResourceType.Lore, parentInvGuid: PLAYER });
+    const { save } = await open(bagLumber, dream);
+    const marks = new Map(save.inventory.list().map(i => [i.key, i.canPut]));
+    expect([marks.get('lumber'), marks.get('gold'), marks.get('theWoodcuttersDream')]).toEqual([true, true, undefined]);
+    expect(save.inventory.list('place').every(i => i.canPut === undefined && i.canTake === undefined)).toBe(true);
+  });
+
+  it('puts part of a stack in, then the rest onto the stack that is there', async () => {
+    const { save, answer, backend } = await open(crate, bagLumber);
+    const stored = { ...inCrate, inventoryGuid: 'new-1' };
+    answer(change(bagLumber, { quantity: 2, qtyChg: -1 }), change(stored, { quantity: 1, qtyChg: 1 }));
+    const item = save.inventory.list().find(i => i.key === 'lumber')!;
+    const chest = save.inventory.list('place').find(i => i.chest)!;
+    const first = await save.put(item, chest, { quantity: 1 });
+    expect(argsOf(backend, 'startProcess')).toMatchObject([
+      { procType: ProcessType.IsTransfer, workflowType: WorkflowType.Manage, targetInvGuid: 'bag-lumber', destParentInvGuid: 'crate', quantity: 1 },
+    ]);
+    expect(first).toMatchObject({ status: 'awarded', changes: [{ key: 'lumber', delta: -1 }] });
+    expect(save.inventory.count('lumber')).toBe(2);
+    expect(held(save.inventory.contents('crate'))).toEqual([['new-1', 1]]);
+
+    answer(change(bagLumber, { quantity: 0, qtyChg: -2 }), change(stored, { quantity: 3, qtyChg: 2 }));
+    const rest = await save.put('bag-lumber', 'crate');
+    expect(argsOf(backend, 'startProcess')).toMatchObject([{ quantity: 2 }]);
+    expect(rest.changes).toEqual([{ key: 'lumber', name: 'Lumber', delta: -2 }]);
+    expect(save.inventory.count('lumber')).toBe(0);
+    expect(held(save.inventory.contents('crate'))).toEqual([['new-1', 3]]);
+    expect(save.inventory.list('place').find(i => i.chest)?.chest).toEqual({ used: 3, cap: 5 });
+  });
+
+  it('takes a unique thing out: the same id, now in the bag', async () => {
+    const { save, answer, backend } = await open(crate, axeAt('crate'));
+    answer(change(axeAt('crate'), { quantity: 0, qtyChg: -1 }), change(axeAt(PLAYER), { qtyChg: 1 }));
+    const result = await save.take(save.inventory.contents('crate')[0]);
+    expect(argsOf(backend, 'startProcess')).toMatchObject([
+      { workflowType: WorkflowType.Manage, targetInvGuid: 'axe', destParentInvGuid: PLAYER, quantity: 1 },
+    ]);
+    expect(result).toMatchObject({ status: 'awarded', changes: [{ key: 'axe', delta: 1 }] });
+    expect(save.inventory.contents('crate')).toEqual([]);
+    expect(save.inventory.list().filter(i => i.key === 'axe').map(i => i.id)).toEqual(['axe']);
+  });
+
+  it('refuses without a request: a full chest, something else than a chest, a bad quantity', async () => {
+    const { save, backend } = await open(crate, inCrate, bagLumber);
+    expect((await save.put('bag-lumber', 'crate')).reason).toEqual({
+      code: 'no_space',
+      message: 'Not enough space: this needs 3 and there is room for 2.',
+    });
+    expect((await save.put('bag-lumber', 'nope')).reason?.code).toBe('destination_not_found');
+    expect((await save.take('bag-lumber')).reason?.code).toBe('target_missing');
+    expect((await rejection(save.take('crate-lumber', { quantity: 0 }))).kind).toBe('precondition');
+    expect(backend.calls).not.toContain('startProcess');
+  });
+
+  it('a second take of the same thing while the first is on its way is in_progress', async () => {
+    const { save, backend } = await open(crate, axeAt('crate'));
+    let answer: (p: Process) => void = () => undefined;
+    backend.handlers.startProcess = () => new Promise(resolve => (answer = resolve));
+    const first = save.take('axe');
+    await Promise.resolve();
+    expect((await save.take('axe')).reason?.code).toBe('in_progress');
+    answer(proc({ processGuid: 'p1' }));
+    expect((await first).status).toBe('awarded');
+  });
+});
+
 describe('run', () => {
   it('sends the shop row, applies the answer and reports merged changes', async () => {
     const w = world();

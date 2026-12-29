@@ -7,7 +7,7 @@ What you end up with: three files in your game's folder and about 100 lines of y
 
 ```
 your-game/
-  lib/multibit.global.js           the SDK, one file, no dependencies (about 14 kB gzip)
+  lib/multibit.global.js           the SDK, one file, no dependencies (about 17 kB gzip)
   lib/multibit.sdk.version.txt     which SDK commit that file was built from
   multibit.contract.json           your game's rules by name: resources, actions, places
   index.html                       <script src="./lib/multibit.global.js"></script> before your own script
@@ -22,6 +22,7 @@ MultiBit game (in the editor, or by asking an AI that has the MultiBit tools). K
 - Fights and quests (see the README, "Fights" and "Quests").
 - Timed actions, turns (`save.endTurn()`), and travel with navigation items.
 - Picking up what lies at a place and dropping it again (`save.pickUp`, `save.drop`).
+- Chests: storing things in them and taking things out (`save.put`, `save.take`).
 - Not yet: travel by clicking a map, playing a story, equipping gear.
 
 Then set the game to **Direct Link** (or higher). A Draft game cannot be read by the contract generator or by guests.

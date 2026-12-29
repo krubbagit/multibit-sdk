@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { EntityStatus, ProcessType, WorkflowType } from '../domain';
+import { EntityStatus, ProcessType, ResourceType, WorkflowType } from '../domain';
 import type { Inventory } from '../domain';
 import { FAILED_PROCESS_FALLBACK_MESSAGE } from '../domain/process-outcome';
 import { LOC, PLAYER, inv, makeView, proc, synthetic } from '../rules/__tests__/helpers';
 import { planTransfer, transferOutcome, transferRefusal, type ReadyTransfer, type TransferKind, type TransferOrder } from '../transfers';
 
 const { config, idx: index } = synthetic();
-/** Levels of the synthetic game. The Pebble and the Quest Token (which must stay in the bag) can be moved, and so can the chest here. */
-const LEVEL = { hero: 1001, gold: 1101, stew: 1401, chest: 1601, box: 1701, pebble: 2001, questToken: 2101 };
-config.resources.find(r => r.levels.some(l => l.resourceLevelId === LEVEL.chest))!.meta = { canTx: 1 };
+/** Levels of the synthetic game. The Pebble and the Quest Token (which must stay in the bag) can be moved. */
+const LEVEL = { hero: 1001, gold: 1101, stew: 1401, chest: 1601, box: 1701, pebble: 2001, questToken: 2101, machine: 2601, token: 1302, keepsake: 1202 };
+// What the game lacks: a chest that can be carried, gear that must stay in the bag, and a token.
+const resourceOf = (level: number) => config.resources.find(r => r.levels.some(l => l.resourceLevelId === level))!;
+resourceOf(LEVEL.chest).meta = { canTx: 1 };
+resourceOf(LEVEL.keepsake).meta = { canTx: 1, noDrop: 1 };
+for (const level of resourceOf(LEVEL.token).levels) level.rscType = ResourceType.Token;
 
 describe('transferRefusal', () => {
   const FULL = 'Destination has no space. Needs 1, 0 free of 20.';
@@ -105,6 +109,69 @@ describe('planTransfer', () => {
     expect(plan(kind, item, [], { quantity: 2 })).toEqual({ row: item, request: { ...request, quantity: 2 } });
   });
 
+  describe('with a chest', () => {
+    const chest = (partial: Partial<Inventory> = {}) => here(LEVEL.chest, { inventoryGuid: 'crate', ...partial }); // holds 5
+    const inside = (resourceLevelId: number, partial: Partial<Inventory> = {}) => inv({ resourceLevelId, parentInvGuid: 'crate', ...partial });
+    const into = { chest: 'crate' };
+
+    it.each([
+      ['put', bag(LEVEL.pebble, { quantity: 3 }), 'crate'],
+      ['take', inside(LEVEL.pebble, { quantity: 3 }), PLAYER],
+    ] as const)('%s: moves the whole stack, or part of it', (kind, item, destParentInvGuid) => {
+      const request = { workflowType: WorkflowType.Manage, targetInvGuid: item.inventoryGuid, destParentInvGuid, quantity: 3 };
+      for (const parentInvGuid of [LOC, PLAYER]) {
+        expect(plan(kind, item, [chest({ parentInvGuid })], into)).toMatchObject({ request });
+      }
+      expect(plan(kind, item, [chest()], { ...into, quantity: 2 })).toMatchObject({ request: { ...request, quantity: 2 } });
+    });
+
+    it('put refuses what is not in the bag, take what is not in a chest in reach', () => {
+      expect(code('put', here(LEVEL.pebble), [chest()], into)).toBe('target_missing');
+      expect(code('take', bag(LEVEL.pebble), [chest()])).toBe('target_missing');
+      expect(code('take', inside(LEVEL.pebble, { quantity: 0 }), [chest()])).toBe('target_missing');
+      expect(code('take', inside(LEVEL.pebble))).toBe('target_missing');
+      expect(code('take', inside(LEVEL.pebble), [chest({ parentInvGuid: 'elsewhere' })])).toBe('target_missing');
+    });
+
+    it('put needs a chest in reach that holds things', () => {
+      const refused = (...others: Inventory[]) => code('put', bag(LEVEL.pebble), others, into);
+      expect(refused()).toBe('destination_not_found');
+      expect(refused(chest({ resourceLevelId: LEVEL.box }))).toBe('destination_not_found'); // it has no cap
+      expect(refused(chest({ resourceLevelId: LEVEL.machine }))).toBe('destination_not_found');
+      expect(refused(chest({ inShop: true }))).toBe('destination_not_found');
+      expect(refused(chest({ status: EntityStatus.Draft }))).toBe('destination_not_found'); // under construction
+      expect(refused(chest({ parentInvGuid: 'outer' }), here(LEVEL.chest, { inventoryGuid: 'outer' }))).toBe('destination_not_found');
+      expect(code('put', bag(LEVEL.pebble), [chest()])).toBe('destination_not_found');
+    });
+
+    it('a chest does not go into a chest, nor into itself', () => {
+      const carried = bag(LEVEL.chest);
+      expect(code('put', carried, [chest()], into)).toBe('not_movable');
+      expect(code('put', carried, [], { chest: carried.inventoryGuid })).toBe('not_movable');
+      expect(code('take', inside(LEVEL.chest), [chest()])).toBe('not_movable');
+    });
+
+    it('looks at the type only: what cannot be dropped can be stored', () => {
+      expect(code('drop', bag(LEVEL.keepsake))).toBe('not_movable');
+      expect(code('put', bag(LEVEL.keepsake), [chest()], into)).toBe('ok');
+      expect(code('take', inside(LEVEL.stew), [chest()])).toBe('ok');
+      expect(code('put', bag(LEVEL.questToken), [chest()], into)).toBe('not_movable'); // a quest
+    });
+
+    it('a token comes out but does not go in', () => {
+      expect(code('put', bag(LEVEL.token), [chest()], into)).toBe('not_movable');
+      expect(code('take', inside(LEVEL.token), [chest()])).toBe('ok');
+    });
+
+    it('checks the number and the space on the side it goes to', () => {
+      expect(code('put', bag(LEVEL.pebble), [chest()], { ...into, quantity: 2 })).toBe('quantity_out_of_range');
+      expect(code('take', inside(LEVEL.pebble, { quantity: -1 }), [chest()])).toBe('none_left');
+      expect(code('put', bag(LEVEL.pebble, { quantity: 5 }), [chest()], into)).toBe('ok');
+      expect(code('put', bag(LEVEL.pebble, { quantity: 5 }), [chest(), inside(LEVEL.stew)], into)).toBe('no_space');
+      expect(code('take', inside(LEVEL.pebble), [chest(), bag(LEVEL.stew, { quantity: 10 })])).toBe('no_space');
+    });
+  });
+
   it('refuses what is somewhere else, for sale, used up or not finished', () => {
     expect(code('pickUp', bag(LEVEL.pebble))).toBe('target_missing');
     expect(code('drop', here(LEVEL.pebble))).toBe('target_missing');
@@ -141,7 +208,7 @@ describe('planTransfer', () => {
     expect(code('pickUp', here(LEVEL.pebble), [nine])).toBe('ok');
     expect(plan('pickUp', here(LEVEL.pebble, { quantity: 2 }), [nine])).toEqual({
       code: 'no_space',
-      message: 'Not enough space: this needs 2, and 1 is free.',
+      message: 'Not enough space: this needs 2 and there is room for 1.',
     });
     expect(code('pickUp', here(LEVEL.pebble, { quantity: 2 }), [nine], { quantity: 1 })).toBe('ok');
   });

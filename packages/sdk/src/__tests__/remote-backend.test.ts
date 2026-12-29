@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { RemoteBackend } from '../remote-backend';
 import { BackendError } from '../errors';
-import { EntityStatus } from '../domain';
+import { EntityStatus, ProcessType, WorkflowType } from '../domain';
 import { NULL_GUID } from '../domain';
 import { emptyResponse, fakeFetch, jsonResponse, localStorage, makeJwt, setToken, testTokens } from '../testing/fake-fetch';
 
@@ -461,6 +461,22 @@ describe('startProcess', () => {
     const p = await backend.startProcess(req);
     expect(p.status).toBe(EntityStatus.Failed);
     expect(p.errMsg).toBe('Missing required item');
+  });
+
+  it('sends a move into a chest without a status and without batchGuids', async () => {
+    const { backend, calls } = await makeLoaded(jsonResponse(200, { data: wireProc }));
+    const move = {
+      processGuid: 'proc-1',
+      procType: ProcessType.IsTransfer,
+      workflowType: WorkflowType.Manage,
+      targetInvGuid: 'tgt',
+      destParentInvGuid: 'crate',
+      playerInvGuid: 'pl',
+      locationInvGuid: 'loc',
+      quantity: 1,
+    };
+    await backend.startProcess(move);
+    expect(JSON.parse(calls[0].body ?? '')).toEqual({ ...move, gameStateId: 42 });
   });
 
   it('maps the code of a refused transfer', async () => {

@@ -7,6 +7,7 @@ import { BackendError } from './errors';
 import { Places, type PlaceLoading } from './places';
 import type { GameBackend } from './port';
 import { affordableExecutions } from './rules/affordability';
+import { spaceUsed } from './rules/capacity';
 import { cooldownRemaining } from './rules/cooldown';
 import { capableGear, clampQuantity, requiredCapability } from './rules/eligibility';
 import { buyList, sellList } from './rules/lists';
@@ -16,7 +17,7 @@ import { effectiveTags, missingRequirements } from './rules/requirements';
 import { isLive, scopeOf } from './rules/view';
 import { buildStartRequest } from './start-request';
 import { SaveStore, collectChanges, placeAfter } from './state/store';
-import { isMovable, planTransfer, transferOutcome, type TransferKind } from './transfers';
+import { isMovable, isUsableChest, planTransfer, transferOutcome, type TransferOrder } from './transfers';
 
 /** Where an item is: carried by the player, lying at the current place, or on sale. */
 export type Where = 'player' | 'place' | 'shop';
@@ -30,11 +31,17 @@ export interface Item<C extends GameContract> {
   readonly level: number;
   /** `Infinity` for unlimited stock. */
   readonly quantity: number;
-  readonly where: Where;
-  /** Set on something at the place that `save.pickUp` would take. */
+  readonly where: Where | 'chest';
+  /** Set on something at the place that `save.pickUp` would take. A full bag, or a chest with something in it, is still refused. */
   readonly canPickUp?: true;
   /** Set on something in the bag that `save.drop` would leave at the place. */
   readonly canDrop?: true;
+  /** Set on a chest at the place or in the bag that can hold things: see `inventory.contents`. `cap` is in units of space. */
+  readonly chest?: { readonly used: number; readonly cap: number };
+  /** Set on something in the bag that `save.put` would store in a chest. */
+  readonly canPut?: true;
+  /** Set on something in a chest that `save.take` would move to the bag. */
+  readonly canTake?: true;
   /** For an `<img>`. The image host sends no CORS headers, so a canvas that draws it cannot be read back. */
   readonly imageUrl?: string;
   /** Finished: a quest stage that was turned in, or a foe that was beaten. */
@@ -48,6 +55,8 @@ export interface SaveInventory<C extends GameContract> {
   count(resource: ResourceKey<C>): number;
   /** Everything known at a place; the player's bag by default. */
   list(where?: Where): Item<C>[];
+  /** What is in a chest at the place or in the bag. Makes no request. Empty when it is not such a chest. */
+  contents(chest: Item<C> | string): Item<C>[];
   /** A number on the player's character, such as health. 0 when the character does not have it. */
   stat(stat: StatKey<C>): number;
 }
@@ -76,7 +85,7 @@ export interface StatChange<C extends GameContract> {
 /**
  * Why an action did not happen. SDK checks give `in_progress`, `target_missing`, `cooldown`,
  * `missing_requirement`, `missing_gear`, `no_foe`, `in_fight`, `already_done` and `automatic`; a refusal by the server gives its own code (`SaveBusy`,
- * `SlotFull`, `quantity_out_of_range`, ...) or `rejected`. Moving something (`pickUp`, `drop`) can also give
+ * `SlotFull`, `quantity_out_of_range`, ...) or `rejected`. Moving something (`pickUp`, `drop`, `put`, `take`) can also give
  * `not_movable`, `no_space`, `container_not_empty`, `none_left`, `destination_not_found` and `transfer_failed`. A newer
  * server can send codes that are not listed here.
  */
@@ -250,6 +259,7 @@ export class Save<C extends GameContract> {
     this.inventory = {
       count: resource => this.count(resource),
       list: (where = 'player') => this.list(where),
+      contents: chest => this.contents(idOf(chest)),
       stat: stat => this.stat(stat),
     };
   }
@@ -893,7 +903,13 @@ export class Save<C extends GameContract> {
     return rows.map(i => this.item(i, where));
   }
 
-  private item(i: Inventory, where: Where): Item<C> {
+  private contents(chest: Guid): Item<C>[] {
+    const row = this.store.row(chest);
+    if (!row || !isUsableChest(row, this.store, this.store.index)) return [];
+    return this.store.rows(i => i.parentInvGuid === chest && !i.inShop).map(i => this.item(i, 'chest'));
+  }
+
+  private item(i: Inventory, where: Where | 'chest'): Item<C> {
     const { index } = this.store;
     const tags = i.tags.flatMap(t => {
       const stat = this.statOf(t);
@@ -906,6 +922,11 @@ export class Save<C extends GameContract> {
       ...this.look(i),
       ...(where === 'place' && isMovable('pickUp', i, index) ? { canPickUp: true as const } : {}),
       ...(where === 'player' && isMovable('drop', i, index) ? { canDrop: true as const } : {}),
+      ...(where === 'player' && isMovable('put', i, index) ? { canPut: true as const } : {}),
+      ...(where === 'chest' && isMovable('take', i, index) ? { canTake: true as const } : {}),
+      ...(isUsableChest(i, this.store, index)
+        ? { chest: { used: spaceUsed(i.inventoryGuid, 'chest', this.store.view.items, index), cap: index.level(i.resourceLevelId)?.cap ?? 0 } }
+        : {}),
       ...(i.status === EntityStatus.Completed && FINISHABLE.includes(i.rscType) ? { done: true as const } : {}),
       ...(tags.length > 0 ? { stats: Object.fromEntries(tags) as Item<C>['stats'] } : {}),
     };
@@ -919,22 +940,32 @@ export class Save<C extends GameContract> {
 
   /** Takes something that lies at the current place into the bag: all of the stack, or `quantity` of it. */
   pickUp(item: Item<C> | string, options: { quantity?: number } = {}): Promise<ActionResult<C>> {
-    return this.transfer('pickUp', item, options.quantity);
+    return this.transfer({ kind: 'pickUp', item: idOf(item), quantity: options.quantity });
   }
 
   /** Leaves something from the bag at the current place: all of the stack, or `quantity` of it. */
   drop(item: Item<C> | string, options: { quantity?: number } = {}): Promise<ActionResult<C>> {
-    return this.transfer('drop', item, options.quantity);
+    return this.transfer({ kind: 'drop', item: idOf(item), quantity: options.quantity });
   }
 
-  /** Pick up and drop are transfers, not workflows: the row changes its parent, as in the built-in client. */
-  private async transfer(kind: TransferKind, item: Item<C> | string, quantity: number | undefined): Promise<ActionResult<C>> {
+  /** Stores something from the bag in a chest at the place or in the bag: all of the stack, or `quantity` of it. */
+  put(item: Item<C> | string, chest: Item<C> | string, options: { quantity?: number } = {}): Promise<ActionResult<C>> {
+    return this.transfer({ kind: 'put', item: idOf(item), chest: idOf(chest), quantity: options.quantity });
+  }
+
+  /** Moves something from a chest at the place or in the bag into the bag: all of the stack, or `quantity` of it. */
+  take(item: Item<C> | string, options: { quantity?: number } = {}): Promise<ActionResult<C>> {
+    return this.transfer({ kind: 'take', item: idOf(item), quantity: options.quantity });
+  }
+
+  /** These are transfers, not workflows: the row changes its parent, as in the built-in client. */
+  private async transfer(order: TransferOrder): Promise<ActionResult<C>> {
+    const { quantity } = order;
     if (quantity !== undefined && (!Number.isInteger(quantity) || quantity < 1)) {
       throw new BackendError('precondition', 'quantity must be a whole number of at least 1.');
     }
     await this.ready();
     const { view, index } = this.store;
-    const order = { kind, item: typeof item === 'string' ? item : item.id, quantity };
     const ready = planTransfer(order, view, index, row => this.nameOf(row));
     if ('code' in ready) return failed(ready);
     const { row, request } = ready;
@@ -986,6 +1017,8 @@ export class Save<C extends GameContract> {
 
 /** The server marks unlimited stock with a negative quantity. */
 const amount = (i: { quantity: number }): number => (i.quantity < 0 ? Infinity : i.quantity);
+
+const idOf = (item: { readonly id: string } | string): string => (typeof item === 'string' ? item : item.id);
 
 /** What can be finished and stays in the save as a row. */
 const FINISHABLE: readonly ResourceType[] = [ResourceType.Quest, ResourceType.Achievement, ResourceType.Enemy];
