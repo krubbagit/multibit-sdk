@@ -8,6 +8,7 @@ import type { Inventory, InventoryChange, Process, StartProcessRequest } from '.
 import { BackendError, type BackendErrorKind } from '../errors';
 import { LOC, PLAYER, inv, proc } from '../rules/__tests__/helpers';
 import type { Item, Rollback, Save } from '../save';
+import { Snapshot } from '../state/store';
 import { deferred, settle } from '../testing/deferred';
 import { FakeBackend, sampleState } from '../testing/fake-backend';
 import { mapGameConfig } from '../wire';
@@ -198,6 +199,22 @@ describe('equip and unequip', () => {
     expect(can()).toEqual(['b']);
     const { canEquip: _, ...same } = before;
     expect(itemOf(save, 'a')).toEqual({ ...same, slot: { key: 'tank', name: 'Tank' } });
+  });
+
+  it('a list looks through the rows as often for many things as for few', async () => {
+    const looks = async (n: number): Promise<number[]> => {
+      const things = Array.from({ length: n }, (_, i) => [tankA({ inventoryGuid: `a${i}` }), tankB({ inventoryGuid: `b${i}`, parentInvGuid: LOC })]).flat();
+      const counts = [];
+      for (const read of [(s: AnySave) => s.inventory.list(), (s: AnySave) => s.inventory.list('place'), (s: AnySave) => s.slots()]) {
+        const { save } = await open(things);
+        const rows = vi.spyOn(Snapshot.prototype, 'rows');
+        read(save);
+        counts.push(rows.mock.calls.length);
+        rows.mockRestore();
+      }
+      return counts;
+    };
+    expect(await looks(40)).toEqual(await looks(2));
   });
 
   it('a contract made before slots has no keys for them, and works', async () => {

@@ -49,8 +49,17 @@ function slotTagsOf(row: Inventory, index: ConfigIndex): Set<number> {
   return new Set(tags.flatMap(t => (t.group === 'slot' && t.tagId !== undefined ? [t.tagId] : [])));
 }
 
+/** A snapshot never changes, and a list asks for its slots once for each thing. */
+const known = new WeakMap<Snapshot, readonly SlotPlaces[]>();
+
 /** The slots of the player's character at its level, by tag. This order decides which one is the first free one. */
-export function slotsOf(at: Snapshot, index: ConfigIndex): SlotPlaces[] {
+export function slotsOf(at: Snapshot, index: ConfigIndex): readonly SlotPlaces[] {
+  let slots = known.get(at);
+  if (!slots) known.set(at, (slots = findSlots(at, index)));
+  return slots;
+}
+
+function findSlots(at: Snapshot, index: ConfigIndex): SlotPlaces[] {
   const player = at.row(at.playerCharInvGuid);
   const counts = new Map<number, number>();
   for (const { tagId, count } of player ? levelsOf(player, index).flatMap(l => l.slots ?? []) : []) {
@@ -67,10 +76,10 @@ export const wornIn = (row: Inventory, at: Snapshot, index: ConfigIndex): number
   row.slotTagId !== undefined && isHeld(row, at) && isSlot(row.slotTagId, index) ? row.slotTagId : undefined;
 
 /** Whether it could be put on: in any slot, or in the one given. A slot that is full counts. */
-export function canEquip(row: Inventory, at: Snapshot, index: ConfigIndex, slots: readonly { readonly tagId: number }[] = slotsOf(at, index)): boolean {
+export function canEquip(row: Inventory, at: Snapshot, index: ConfigIndex, slots?: readonly SlotPlaces[]): boolean {
   if (!isWearable(row, at) || wornIn(row, at, index) !== undefined) return false;
   const fits = slotTagsOf(row, index);
-  return slots.some(s => fits.has(s.tagId));
+  return fits.size > 0 && (slots ?? slotsOf(at, index)).some(s => fits.has(s.tagId));
 }
 
 /** Where to put it, or why it cannot be put on. Without a slot it is the first free one that it fits. */
