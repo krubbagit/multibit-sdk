@@ -29,6 +29,18 @@ interface Known {
   items: readonly Inventory[];
 }
 
+/** What lies at the place `guid` after these changes. Rows are whole, so taking one in twice does no harm. */
+function changed(guid: Guid, before: readonly Inventory[], changes: readonly InventoryChange[]): Inventory[] {
+  const items = new Map(before.map(i => [i.inventoryGuid, i]));
+  for (const row of changes) {
+    const { inventoryGuid: id, parentInvGuid: holder = '' } = row;
+    const isThere = row.quantity !== 0 && row.status !== EntityStatus.Deleted && (holder === guid || items.has(holder));
+    if (isThere) items.set(id, stored(row, items.get(id)));
+    else items.delete(id);
+  }
+  return [...items.values()];
+}
+
 export class Places {
   /** The place whose rows the store has: the one read last on arrival. */
   here: Guid | undefined;
@@ -39,6 +51,8 @@ export class Places {
   readonly docs = new Map<number, StoryDoc>();
   readonly arrivalStories = new Map<Guid, readonly LocationStory[]>();
 
+  /** For each read of a place that is on its way: the rows of the answers since, which it may not have yet. */
+  private readonly late = new Set<InventoryChange[]>();
   private readonly storyReads = new Map<Guid, Promise<void>>();
   private readonly nodes = new Map<number, PlaceNode>();
   /** The map each place is on, by node id. */
@@ -82,25 +96,20 @@ export class Places {
 
   /** What an answer did in the places the player is not at, such as an action that ended there. The store has the one they are at. */
   change(changes: readonly InventoryChange[]): void {
+    for (const rows of this.late) rows.push(...changes);
     for (const [guid, place] of this.known) {
-      if (guid === this.here) continue;
-      const items = new Map(place.items.map(i => [i.inventoryGuid, i]));
-      for (const row of changes) {
-        const { inventoryGuid: id, parentInvGuid: holder = '' } = row;
-        const isThere = row.quantity !== 0 && row.status !== EntityStatus.Deleted && (holder === guid || items.has(holder));
-        if (isThere) items.set(id, stored(row, items.get(id)));
-        else items.delete(id);
-      }
-      this.known.set(guid, { ...place, items: [...items.values()] });
+      if (guid !== this.here) this.known.set(guid, { ...place, items: changed(guid, place.items, changes) });
     }
   }
 
   /** Stories are read once per place, what stands there every time: the game goes on while the player is away. */
   private async read(guid: Guid, row?: Inventory): Promise<readonly Inventory[]> {
     const before = this.known.get(guid);
-    const [items] = await Promise.all([this.backend.inventoryForLocation(guid), this.readStories(guid)]);
+    const late: InventoryChange[] = [];
+    this.late.add(late);
+    const [items] = await Promise.all([this.backend.inventoryForLocation(guid), this.readStories(guid)]).finally(() => this.late.delete(late));
     // A read ahead can take longer than a visit, which knows better.
-    if (this.known.get(guid) === before) this.known.set(guid, { row: row ?? before?.row, items });
+    if (this.known.get(guid) === before) this.known.set(guid, { row: row ?? before?.row, items: changed(guid, items, late) });
     return items;
   }
 

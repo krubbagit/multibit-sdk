@@ -350,6 +350,8 @@ export class Save<C extends GameContract> {
   readonly keeper: Keeper;
   private prefetching: Promise<void> = Promise.resolve();
   private arrivals = 0;
+  /** The last arrival could not be read, so nothing was read ahead from there. In a 2D game that waits for the next one. */
+  private isBlind = false;
   /** What was confirmed when it was last shown. When `confirmed` is another one, an answer is being taken in. */
   private base: Snapshot;
   private readonly keyOfResource = new Map<number, ResourceKey<C>>();
@@ -829,7 +831,8 @@ export class Save<C extends GameContract> {
   private readAhead(node: number): void {
     if (!this.isOpen(this)) return;
     // They may be shown in it, or as having passed through. Half an answer must not be shown: that comes when it is complete.
-    if (this.isAhead && this.base === this.store.confirmed) this.show(this.queue.fold(this.base));
+    // What lies there can make a call impossible, which is told first.
+    if (this.isAhead && this.base === this.store.confirmed) this.publish();
     const place = this.peek({ id: String(node), key: undefined, name: '' });
     if (place) this.tell('placeRead', { id: place.id, key: place.key, name: place.name });
   }
@@ -1298,6 +1301,7 @@ export class Save<C extends GameContract> {
       this.prefetch();
     } catch {
       this.stale = true;
+      this.isBlind = this.is3d;
       const items = now && this.places.arriveUnread(now, this.store.confirmed);
       if (items) this.store.confirmed = this.store.confirmed.withPlace(items);
     }
@@ -1370,6 +1374,8 @@ export class Save<C extends GameContract> {
     const state = await this.backend.loadGame(this.id);
     this.store.confirmed = await this.withPlace(this.store.snapshot(state, this.backend.clock.now()));
     this.stale = false;
+    if (this.isBlind) this.prefetch();
+    this.isBlind = false;
   }
 
   private async withPlace(at: Snapshot): Promise<Snapshot> {

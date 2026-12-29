@@ -2,11 +2,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { GameContract } from '../contract/types';
 import type { Place, PlaceChoice } from '../index';
-import { LOC } from '../rules/__tests__/helpers';
+import { L579, LOC, PLAYER } from '../rules/__tests__/helpers';
 import { game579Scenes } from '../testing/config-fixtures';
 import { jsonResponse } from '../testing/fake-fetch';
 import { data } from '../testing/fake-server';
-import { CELLAR, FAR, FAR_END, LAB, NODES, OVERLOOK, at, inBag, open, stone, wood, axe, type Row } from '../testing/world3d';
+import { CELLAR, FAR, FAR_END, KILN, LAB, NODES, OVERLOOK, at, inBag, open, rules, stone, thing, wood, axe, type Row } from '../testing/world3d';
 import { within } from '../walk';
 
 const idOf = (guid: string): string => String(NODES[guid]);
@@ -21,7 +21,7 @@ const held = () => {
 };
 
 /** Rooms of 10 x 10 in a row: the first place, the Lab and the Cellar touch, the Overlook is 10 m behind. `slow` holds a read of what lies there. */
-async function rooms(places: PlaceChoice | 'all' | undefined, { rows = [], slow = {}, is3d, hasLayout = true }: { rows?: Row[]; slow?: Record<string, Promise<void>>; is3d?: boolean; hasLayout?: boolean } = {}) {
+async function rooms(places: PlaceChoice | 'all' | undefined, { rows = [], slow = {}, is3d, hasLayout = true, raw }: { raw?: Row; rows?: Row[]; slow?: Record<string, Promise<void>>; is3d?: boolean; hasLayout?: boolean } = {}) {
   const east: Record<string, number> = { [LOC]: 0, [LAB]: 10, [CELLAR]: 20, [OVERLOOK]: 40 };
   const control = { hasLayout };
   const w = await open(rows, {
@@ -31,6 +31,7 @@ async function rooms(places: PlaceChoice | 'all' | undefined, { rows = [], slow 
         control.hasLayout
           ? data(world().nodesOf(7).map(n => ({ ...n, originX: Object.entries(east).find(([guid]) => NODES[guid] === n.locationNodeId)![1], originY: 0, yaw: 0, sizeX: 10, sizeY: 10, sizeZ: 3 })))
           : jsonResponse(500, {}),
+      ...(raw && { 'GET /GameConfig/579': () => data(raw) }),
       'GET /LocationNodes/sceneSnapshot/579/*': () => data(game579Scenes[0]),
       ...Object.fromEntries(Object.entries(slow).map(([guid, gate]) => [`GET /Inventories/forLocation/${guid}`, async () => (await gate, data(world().at(guid)))])),
     }),
@@ -45,7 +46,7 @@ async function rooms(places: PlaceChoice | 'all' | undefined, { rows = [], slow 
     await Promise.resolve();
   };
   const enter = async (guid: string) => save.enterPlace((await save.layout()).find(p => p.id === idOf(guid))!);
-  return { ...w, control, read, since, settle, enter };
+  return { ...w, control, net: w.control, read, since, settle, enter };
 }
 /** By their ids, in that order. */
 const choose = (...guids: string[]): PlaceChoice => () => guids.map(guid => ({ id: idOf(guid) }));
@@ -128,6 +129,58 @@ describe('places: a function', () => {
   });
 });
 
+describe('an arrival whose read failed', () => {
+  /** The room is entered while no read gets through, and the next call reads the save again. */
+  const arriveBlind = async (w: Awaited<ReturnType<typeof rooms>>, go: () => Promise<unknown>) => {
+    await w.settle();
+    w.fates.push(act => {
+      w.net.isDown = true;
+      return act();
+    });
+    await go();
+    await w.settle();
+    w.net.isDown = false;
+    w.read.length = w.since().length = 0;
+    await w.save.catchUp();
+    await w.settle();
+  };
+
+  it('is made up for when the save is read again: the rooms around are read then, once', async () => {
+    const asked: string[] = [];
+    const w = await rooms((here, layout) => (asked.push(here.id), within(0)(here, layout)));
+    await arriveBlind(w, () => w.enter(LAB));
+    expect(w.since()).toEqual(['GET /GameState/1', `GET /Inventories/forLocation/${LAB}`, 'GET /Processes/updateProcesses', ...readsOf(CELLAR)]);
+    expect([w.read.map(p => p.id), asked]).toEqual([[idOf(CELLAR)], [LOC, LAB].map(idOf)]);
+    w.save['stale'] = true;
+    await w.save.catchUp();
+    await w.settle();
+    expect([w.since().length, asked.length]).toEqual([3, 2]);
+  });
+
+  it('also when the next call is another arrival', async () => {
+    const asked: string[] = [];
+    const w = await rooms((here, layout) => (asked.push(here.id), within(0)(here, layout)));
+    await w.settle();
+    w.fates.push(act => {
+      w.net.isDown = true;
+      return act();
+    });
+    await w.enter(LAB);
+    await w.settle();
+    w.net.isDown = false;
+    await w.enter(CELLAR);
+    await w.settle();
+    expect([w.save.place?.id, asked]).toEqual([idOf(CELLAR), [LOC, LAB, CELLAR].map(idOf)]);
+  });
+
+  it('a 2D game makes the requests it always made: nothing is read ahead until the next arrival', async () => {
+    const w = await rooms('all', { is3d: false });
+    w.net.isDown = true; // so there is something left to read
+    await arriveBlind(w, () => w.save.travel('toOverlook.travel'));
+    expect(w.since()).toEqual(['GET /GameState/1', `GET /Inventories/forLocation/${OVERLOOK}`, 'GET /Processes/updateProcesses']);
+  });
+});
+
 describe('placeRead', () => {
   it('is told for each place once `peek` has it, and `change` is not', async () => {
     const first = held();
@@ -174,6 +227,38 @@ describe('placeRead', () => {
   });
 });
 
+describe('an answer about a place comes while that place is read for the first time', () => {
+  it.each([true, false])('what it did there is kept (3D: %s)', async is3d => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const gate = held();
+      const kiln = thing('kiln', KILN, { rscType: 23, parentInvGuid: LAB });
+      const w = await open([kiln, stone('fuel', 1, { parentInvGuid: LAB }), stone('more', 1, { parentInvGuid: LAB, x: 1, y: 1 })], {
+        is3d, places: 'all',
+        routes: world => {
+          world().running.set('p', { processGuid: 'p', procType: 0, workflowGuid: 'fire', workflowType: 1, targetInvGuid: 'kiln', locationInvGuid: LAB, playerInvGuid: PLAYER, quantity: 1, totalSeconds: 5, createdOn: new Date(Date.now() - 60_000).toISOString(), status: 2, affectedInventory: [] });
+          return {
+            [`GET /Inventories/forLocation/${LAB}`]: async () => {
+              const rows = structuredClone(world().at(LAB));
+              await gate.gate; // read before, and answered after the action
+              return data(rows);
+            },
+          };
+        },
+      });
+      await vi.waitFor(() => expect(w.s.routes()).toContain(`GET /Inventories/forLocation/${LAB}`));
+      expect(await w.save.collect('p')).toMatchObject({ status: 'awarded' });
+      gate.release();
+      await w.save.whenPrefetched();
+      const items = w.save.peek({ id: idOf(LAB), key: undefined, name: '' })?.items.map(i => i.id);
+      expect(items?.sort()).toEqual(['kiln', 'more', 'server-1']);
+      expect(w.s.routes().filter(r => r === `GET /Inventories/forLocation/${LAB}`)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('a place that is read while the player is already shown in it', () => {
   it('fills at once, also a place they have only passed through', async () => {
     const [lab, cellar, step] = [held(), held(), held()];
@@ -197,6 +282,32 @@ describe('a place that is read while the player is already shown in it', () => {
     step.release();
     expect((await Promise.all(calls)).map(r => r.status)).toEqual(['awarded', 'awarded', 'awarded']);
     expect([w.undone, w.here()]).toEqual([[], { deep: undefined, axe: at(1, 0) }]);
+  });
+
+  it('a call that what lies there makes impossible: `rollback` is told, then `change`', async () => {
+    const [lab, step] = [held(), held()];
+    // The Kiln is not to be used where a stone lies.
+    const raw = rules(true);
+    const fire = raw.resources.flatMap((r: Row) => r.resourceLevels[0].workflows ?? []).find((f: Row) => f.workflowGuid === 'fire');
+    fire.workflowSpecs.push({ specType: 1, resourceLevelId: L579.stone, quantity: 0, tagOperator: '<=', whichInv: 3 });
+    const w = await rooms(choose(LAB), { rows: [stone('there', 2, { parentInvGuid: LAB }), thing('kiln', KILN, { rscType: 23, ...inBag })], slow: { [LAB]: lab.gate }, raw });
+    await w.save.layout();
+    w.fates.push(async act => (await step.gate, act()));
+    const calls = [w.enter(LAB)];
+    await vi.waitFor(() => expect(w.save.place?.id).toBe(idOf(LAB)));
+    calls.push(w.save.run('kiln.fire'));
+    expect(w.save.processes).toHaveLength(1);
+    await new Promise(resolve => setTimeout(resolve));
+    const told: unknown[] = [];
+    w.save.on('change', () => told.push(['change', w.save.processes.length]));
+    w.save.on('rollback', u => told.push([u.call, u.reason.code, w.save.processes.length]));
+    lab.release();
+    await vi.waitFor(() => expect(told).not.toEqual([]));
+    await new Promise(resolve => setTimeout(resolve));
+    expect(told).toEqual([['run', 'missing_requirement', 0], ['change', 0]]);
+    step.release();
+    expect((await Promise.all(calls)).map(r => r.status)).toEqual(['awarded', 'failed']);
+    expect(w.undone).toHaveLength(1);
   });
 
   it('while an answer is being taken in, nothing that waits is taken back', async () => {
