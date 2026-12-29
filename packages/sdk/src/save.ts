@@ -1572,7 +1572,7 @@ export class Save<C extends GameContract> {
       const point = at || kind === 'move' ? pointOf(at) : undefined;
       const guid = newGuid();
       return this.submit(
-        this.fromHere(view => this.planMove({ ...order, point, item: this.real(item), chest: this.real(chest) }, view, guid), kind === 'drop', !!point),
+        this.fromHere(view => this.planMove({ ...order, point, item: this.real(item), chest: this.real(chest) }, view, guid), kind === 'drop' || !!point, !!point),
         () => (this.optimistic ? undefined : item),
         [kind, item],
       );

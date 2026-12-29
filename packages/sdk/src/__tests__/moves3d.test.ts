@@ -159,12 +159,20 @@ describe.each([false, true])('putting things somewhere (optimistic: %s)', optimi
       expect(world.moves).toEqual([]);
     });
 
+    it('a point of a move belongs to the place it was chosen in, also when the thing lies somewhere else by then', async () => {
+      const { save, world, here } = await stale();
+      const drop = save.drop('axe'); // without a point: to where the player is
+      expect(await code(save.move('axe', { x: 3, y: 4 }))).toBe(optimistic ? 'place_changed' : 'in_progress');
+      expect((await drop).status).toBe('awarded');
+      expect([world.moves.length, here()]).toEqual([1, { axe: undefined }]);
+    });
+
     it('a move is for a thing at its place, so it is not sent from another', async () => {
       const { save, world } = await open([axe({ x: 1, y: 1 })], { optimistic });
       const trip = save.travel('toOverlook.travel');
       const move = save.move('axe', { x: 2, y: 2 });
       await trip;
-      expect(await code(move)).toBe('target_missing');
+      expect(await code(move)).toBe('place_changed');
       expect(world.moves).toEqual([]);
     });
   });
