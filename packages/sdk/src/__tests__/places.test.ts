@@ -307,4 +307,28 @@ describe("places: 'all'", () => {
     await save.whenPrefetched();
     expect(w.since()).toEqual(['POST /Processes', ...readsOf(OVERLOOK), 'GET /LocationNodes/forMap/8', ...readsOf(NEXT)]);
   });
+
+  it.each<[string, 'neighbors' | 'all', string]>([
+    ['the maps of the game', 'all', 'GET /LocationMaps/forGame/579'],
+    ['the map of a place', 'neighbors', `GET /LocationMaps/forGameNode/579/${OVERLOOK_NODE}`],
+    ['the places on a map', 'neighbors', 'GET /LocationNodes/forMap/7'],
+    ['the scene of a place', 'all', `GET /LocationNodes/sceneSnapshot/579/${OVERLOOK_NODE}`],
+  ])('whenPrefetched() resolves when the request for %s hangs', async (_, mode, route) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const w = world(mode, {
+        'GET /LocationNodes/forMap/7': () => data([node(START_NODE, 7, LOC, L579.startLocation), node(OVERLOOK_NODE, 7)]),
+        [route]: () => new Promise<Response>(() => undefined),
+      });
+      const save = await w.open();
+      let isDone = false;
+      void save.whenPrefetched().then(() => (isDone = true));
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect([w.since().includes(route), isDone]).toEqual([true, false]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(isDone).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

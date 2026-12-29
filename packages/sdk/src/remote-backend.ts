@@ -216,7 +216,8 @@ export class RemoteBackend implements GameBackend {
 
   async mapOfNode(gameConfigId: number, nodeId: number): Promise<number> {
     this.requireIdentity();
-    return mapIdOf(await this.http.sendRequired<unknown>({ method: 'GET', path: `/LocationMaps/forGameNode/${gameConfigId}/${nodeId}` }));
+    const path = `/LocationMaps/forGameNode/${gameConfigId}/${nodeId}`;
+    return mapIdOf(await this.http.sendRequired<unknown>({ method: 'GET', path, timeoutMs: PLAY_TIMEOUT_MS }));
   }
 
   async nodesOfMap(mapId: number): Promise<PlaceNode[]> {
@@ -226,7 +227,7 @@ export class RemoteBackend implements GameBackend {
 
   async scene(gameConfigId: number, nodeId: number): Promise<PlaceScene> {
     const path = `/LocationNodes/sceneSnapshot/${gameConfigId}/${nodeId}`;
-    return mapScene(await this.http.sendRequired<unknown>({ method: 'GET', path, auth: 'optional' }));
+    return mapScene(await this.http.sendRequired<unknown>({ method: 'GET', path, auth: 'optional', timeoutMs: PLAY_TIMEOUT_MS }));
   }
 
   /** Throws `auth` before any request when the stored token cannot possibly work. */

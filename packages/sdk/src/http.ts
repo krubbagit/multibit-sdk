@@ -22,6 +22,7 @@ export interface RequestSpec {
 
 /**
  * For the calls a save makes while it is played: later calls wait for them, so one that hangs would hold up the save.
+ * Also for reading ahead, which goes one request after another.
  * The server itself can wait up to 15 seconds for its turn at a save.
  */
 export const PLAY_TIMEOUT_MS = 30_000;

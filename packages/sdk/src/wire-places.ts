@@ -11,8 +11,8 @@ export const FIXED_LOCATION = 2;
 
 const wires = (v: unknown): Wire[] => list(v).filter(isWire);
 
-async function readList(http: RemoteHttp, path: string, timeoutMs?: number): Promise<Wire[]> {
-  const raw = await http.send<unknown>({ method: 'GET', path, timeoutMs });
+async function readList(http: RemoteHttp, path: string): Promise<Wire[]> {
+  const raw = await http.send<unknown>({ method: 'GET', path, timeoutMs: PLAY_TIMEOUT_MS });
   if (raw !== undefined && !Array.isArray(raw)) throw new BackendError('invalid-response', 'The API did not return a list.');
   return wires(raw);
 }
@@ -32,14 +32,14 @@ export const readNodes = async (http: RemoteHttp, mapId: number): Promise<PlaceN
   );
 
 export const readStoryDocs = async (http: RemoteHttp, placeGuid: string): Promise<StoryDoc[]> =>
-  (await readList(http, `/Stories/forLocation/${encodeURIComponent(placeGuid)}`, PLAY_TIMEOUT_MS)).map(s => ({
+  (await readList(http, `/Stories/forLocation/${encodeURIComponent(placeGuid)}`)).map(s => ({
     resourceId: num(s.resourceId),
     doc: parse(s.doc),
   }));
 
 /** Stories that play on arrival, in the game's order. One that nobody wrote yet is left out: there is nothing to play. */
 export const readLocationStories = async (http: RemoteHttp, placeGuid: string): Promise<LocationStory[]> =>
-  (await readList(http, `/LocationStories/forLocation/${encodeURIComponent(placeGuid)}`, PLAY_TIMEOUT_MS))
+  (await readList(http, `/LocationStories/forLocation/${encodeURIComponent(placeGuid)}`))
     .filter(s => s.autoPlay !== false && s.hasStory !== false)
     .map(s => ({
       resourceId: num(s.resourceId),
