@@ -129,9 +129,11 @@ export class SaveStore {
     });
   }
 
-  /** Lets the front end see what the answers brought. */
-  publish(): void {
+  /** Lets the front end see what the answers brought. Tells whether there was anything new. */
+  publish(): boolean {
+    const isNew = this.shown !== this.confirmed;
     this.shown = this.confirmed;
+    return isNew;
   }
 
   /** Applies one answer and what the server did by itself after it. A Failed process changes no inventory. */

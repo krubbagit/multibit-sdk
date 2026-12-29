@@ -9,6 +9,7 @@ import { L579, LOC, PLAYER, inv, proc, start579 } from '../rules/__tests__/helpe
 import { findWorkflow, game579Raw, game579Scenes } from '../testing/config-fixtures';
 import { settle, shownDuring } from '../testing/deferred';
 import { FakeBackend, sampleState } from '../testing/fake-backend';
+import type { ActionResult } from '../save';
 
 const T0 = 1_800_000_000_000;
 const contract: GameContract = generateContract(game579Raw, game579Scenes);
@@ -1157,6 +1158,110 @@ describe('what is shown while a call runs', () => {
     backend.handlers.inventoryForLocation = read;
     await save.catchUp();
     expect(look(save)).toEqual({ ...before, gold: 7 });
+  });
+});
+
+describe("on('change')", () => {
+  /** What the player had each time a change was told. */
+  async function listening() {
+    const w = world();
+    const save = await w.saves.new();
+    const gold = w.row(L579.gold);
+    let left = gold.quantity;
+    w.backend.handlers.startProcess = async req => {
+      left -= 5;
+      return proc({ processGuid: req.processGuid, changes: [change(gold, { quantity: left, qtyChg: -5 })] });
+    };
+    const told: [gold: number, pending: number][] = [];
+    const stop = save.on('change', () => told.push([save.inventory.count('gold'), save.pending]));
+    return { ...w, save, told, stop };
+  }
+
+  it('is told once per answer, when it can be seen, and not after unsubscribing', async () => {
+    const { save, told, stop } = await listening();
+    const calls = [save.run('wood.buy'), save.run('axe.buy')];
+    expect(save.pending).toBe(2);
+    await settle();
+    expect(told).toEqual([[25, 1], [20, 0]]);
+    await Promise.all(calls);
+    stop();
+    await save.run('wood.buy');
+    await settle();
+    expect([told.length, save.inventory.count('gold'), save.pending]).toEqual([2, 15, 0]);
+  });
+
+  it('gives the listener an object', async () => {
+    const { save } = await listening();
+    const given: unknown[] = [];
+    save.on('change', (...args) => given.push(args));
+    await save.run('wood.buy');
+    await settle();
+    expect(given).toEqual([[{}]]);
+  });
+
+  it('is told once for a trip, at the new place', async () => {
+    const { save, backend, row } = await listening();
+    const there = inv({ inventoryGuid: 'overlook-guid', resourceLevelId: 30748, rscType: ResourceType.Location });
+    backend.handlers.startProcess = async req =>
+      proc({ processGuid: req.processGuid, changes: [change(there, { qtyChg: 1 }), change(row(L579.frono), { parentInvGuid: 'overlook-guid' })] });
+    backend.handlers.inventoryForLocation = async () => [inv({ resourceLevelId: L579.stone, parentInvGuid: 'overlook-guid' })];
+    const seen: unknown[] = [];
+    save.on('change', () => seen.push([save.place?.key, save.inventory.list('place').length]));
+    await save.travel('toOverlook.travel');
+    await settle();
+    expect(seen).toEqual([['overlook', 1]]);
+  });
+
+  it('a refusal changes nothing; the re-read it asks for is told by itself', async () => {
+    const { save, backend, told } = await listening();
+    const answer = backend.handlers.startProcess;
+    backend.handlers.startProcess = async () => {
+      throw new BackendError('rejected', 'No.', { status: 400 });
+    };
+    await save.run('wood.buy');
+    await settle();
+    expect(told).toEqual([]);
+    backend.handlers.startProcess = answer;
+    await save.run('wood.buy');
+    await settle();
+    expect(told).toEqual([[30, 1], [25, 0]]);
+  });
+
+  it('a listener that another one stops is not told any more', async () => {
+    const { save, told } = await listening();
+    let stopLast = (): void => undefined;
+    const last: string[] = [];
+    save.on('change', () => stopLast());
+    stopLast = save.on('change', () => last.push('told'));
+    await save.run('wood.buy');
+    await settle();
+    expect([told.length, last]).toEqual([1, []]);
+  });
+
+  it('a listener that throws or calls the save disturbs neither the calls nor the other listeners', async () => {
+    const { save, backend } = await listening();
+    const others = process.listeners('uncaughtException');
+    const thrown: unknown[] = [];
+    process.removeAllListeners('uncaughtException').on('uncaughtException', e => thrown.push(e));
+    try {
+      const inner: Promise<ActionResult<GameContract>>[] = [];
+      save.on('change', () => {
+        throw new Error('in the page');
+      });
+      save.on('change', () => {
+        if (inner.length === 0) inner.push(save.run('wood.buy'));
+      });
+      const calls = [save.run('wood.buy'), save.run('axe.buy')];
+      expect((await Promise.all(calls)).map(r => r.status)).toEqual(['awarded', 'awarded']);
+      expect((await inner[0]).status).toBe('awarded');
+      await settle();
+    } finally {
+      process.removeAllListeners('uncaughtException');
+      for (const other of others) process.on('uncaughtException', other);
+    }
+    expect(thrown).toHaveLength(3); // reported by the platform each time, like any error in a page
+    expect(backend.calls.filter(c => c === 'startProcess')).toHaveLength(3);
+    expect(save.pending).toBe(0);
   });
 });
 

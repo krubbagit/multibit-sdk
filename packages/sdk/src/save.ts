@@ -193,6 +193,9 @@ export interface Nav<C extends GameContract> {
   readonly reason?: Reason;
 }
 
+/** What a `change` listener is given. Empty for now: read what is new from `save`. */
+export interface SaveChange {}
+
 export interface RunOptions {
   /** Default 1. */
   quantity?: number;
@@ -244,8 +247,11 @@ export class Save<C extends GameContract> {
     assertOpen: () => this.assertOpen(),
     refresh: () => (this.stale ? this.ready() : undefined),
     confirmed: () => this.store.confirmed,
-    publish: () => this.store.publish(),
+    publish: () => this.publish(),
   });
+
+  private readonly listeners = new Set<{ readonly tell: (change: SaveChange) => void }>();
+  private isTelling = false;
 
   /** @internal use `client.saves` */
   constructor(
@@ -272,6 +278,21 @@ export class Save<C extends GameContract> {
       contents: chest => this.contents(idOf(chest)),
       stat: stat => this.stat(stat),
     };
+  }
+
+  /** Calls the server has not answered yet, the one on its way included. */
+  get pending(): number {
+    return this.queue.size;
+  }
+
+  /**
+   * Calls the listener after anything `save` shows has changed: once per answer, and once when the save was read again.
+   * Not for timers, which run by the clock, and not for `pending` alone. Returns the function that stops it.
+   */
+  on(_event: 'change', listener: (change: SaveChange) => void): () => void {
+    const entry = { tell: listener };
+    this.listeners.add(entry);
+    return () => void this.listeners.delete(entry);
   }
 
   /** The current turn of a turn-based game; 0 in a real-time one. */
@@ -482,7 +503,7 @@ export class Save<C extends GameContract> {
   /** @internal reads what lies at the current place, which the save itself does not carry */
   async loadPlace(): Promise<void> {
     this.store.confirmed = await this.withPlace(this.store.confirmed);
-    this.store.publish();
+    this.publish();
   }
 
   /** @internal starts reading ahead from the current place; nothing waits for it */
@@ -497,6 +518,16 @@ export class Save<C extends GameContract> {
   }
 
   // ---- internals ------------------------------------------------------------------------------
+
+  /** Shows what is confirmed, and tells it. Each listener runs by itself, after the step that is under way. */
+  private publish(): void {
+    if (!this.store.publish() || this.isTelling) return;
+    this.isTelling = true;
+    queueMicrotask(() => {
+      this.isTelling = false;
+      for (const entry of this.listeners) queueMicrotask(() => this.listeners.has(entry) && entry.tell({}));
+    });
+  }
 
   /** Refuses at once what cannot be done as things are shown now; the rest is checked again at its turn. */
   private async submit(command: Checked<C>): Promise<ActionResult<C>> {
@@ -538,7 +569,7 @@ export class Save<C extends GameContract> {
     const moves: FoeMove<C>[] = [];
     for (const { inventoryGuid } of this.fighting(this.store.confirmed)) {
       this.assertOpen();
-      this.store.publish(); // each move is shown when it is answered
+      this.publish(); // each move is shown when it is answered
       const at = this.store.confirmed;
       const row = this.fighting(at).find(i => i.inventoryGuid === inventoryGuid); // gone when the player was beaten
       const known = row ? (this.store.index.level(row.resourceLevelId)?.workflows ?? []) : [];
@@ -795,7 +826,7 @@ export class Save<C extends GameContract> {
     this.assertOpen();
     if (!this.stale) return;
     await this.reload();
-    this.store.publish();
+    this.publish();
   }
 
   /** Reads the save and its place, and writes both at once: what is known never has a place with nothing in it. */

@@ -127,6 +127,8 @@ setInterval(() => {
 | `save.player` | The player's character: `level` and `stats` (`{ health: { value, max } }`). |
 | `save.foes()` / `save.foeTurn()` | The foes the player is fighting, and their turn. See Fights. |
 | `save.available()` | The actions that would start now, and how many at most. |
+| `save.on('change', listener)` | Calls the listener after an answer changed what `save` shows. Returns the function that stops it. |
+| `save.pending` | How many calls the server has not answered yet. |
 | `save.processes` | What is running, with `progress`, `remaining`, `due` and `needsCollect`. |
 | `save.inventory` | `count(resource)`, `list('player' \| 'place' \| 'shop')`, `stat(name)`. |
 
@@ -135,8 +137,9 @@ finished while the page was idle, and `save.place` and `save.turn` say where and
 
 Good to know:
 
-- `save` changes when a call finishes, not by itself. Draw again after each call, and on a timer while
-  `save.processes` is not empty.
+- `save` changes when a call is answered, not by itself. Draw again after each call, or in `save.on('change', draw)`, and on a
+  timer while `save.processes` is not empty: time passing is no change. A refused call often changes nothing either, so show its
+  `reason` where you made it. What the player does in another tab is not told.
 - One save is open at a time. Opening another closes the one before.
 - What an action makes can land at the place instead of in the bag. Show `inventory.list('place')` too.
 - `quantity` is how many of the target: up to the stock of a shop row, 1 for a single building. More is refused with
@@ -320,6 +323,6 @@ A refusal (not enough gold, on cooldown, server says no) is a normal result: `st
 ## Not in this version
 
 Travel by clicking a map, equipping gear, playing stories and dialogs (you get their documents), sounds, sign-in with a
-password or a social account, merging a guest's saves into an existing account, and live events.
+password or a social account, merging a guest's saves into an existing account, and live updates from the server.
 
 `@multibit/sdk/rules` exports the pure rule functions behind `run` and `available`, for tools and tests.

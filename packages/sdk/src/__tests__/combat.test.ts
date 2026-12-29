@@ -5,7 +5,7 @@ import { generateContract } from '../contract/generate';
 import { EntityStatus, ResourceType, SpecType, WorkflowType } from '../domain';
 import type { Inventory, InventoryChange, Process, ResourceTagDef, StartProcessRequest } from '../domain';
 import { LOC, PLAYER, inv, proc } from '../rules/__tests__/helpers';
-import { shownDuring } from '../testing/deferred';
+import { settle, shownDuring } from '../testing/deferred';
 import { FakeBackend, sampleState } from '../testing/fake-backend';
 import { mapGameConfig } from '../wire';
 
@@ -159,6 +159,19 @@ describe('a fight', () => {
     const w = await open([wisp('w', LOC)]);
     expect(await w.save.foeTurn()).toEqual([]);
     expect(w.sent).toEqual([]);
+  });
+
+  it('foeTurn() shows each move when it is answered', async () => {
+    let health = 100;
+    const w = await open([wisp('w1', PLAYER), wisp('w2', PLAYER)], () => {
+      health -= 4;
+      return { changes: [chg(heroRow(health))] };
+    });
+    const told: unknown[] = [];
+    w.save.on('change', () => told.push(w.save.player?.stats?.health?.value));
+    await w.save.foeTurn();
+    await settle();
+    expect(told).toEqual([96, 92]);
   });
 
   it('a second foeTurn() while the first is on its way does nothing', async () => {

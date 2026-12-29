@@ -14,7 +14,8 @@ For AI coding agents. The README has the full example and the table of calls.
   that account in and leaves the guest's saves behind: warn the player. Never store the email or code yourself.
 - `save.run` and `save.collect` return `status: 'failed'` with a `reason` for a refusal. Show
   `reason.message`. They throw a `BackendError` only when the call itself failed.
-- Draw from `save` after every call. It has no events.
+- Draw from `save` after every call, or from `save.on('change', draw)`, which is told once per answer. It is not told of time passing
+  or of refusals.
 - While `save.processes` is not empty, draw every second. Collect a process with `due && !needsCollect` at once,
   and give the player a button when `due && needsCollect`.
 - To move the player, draw a button for each entry of `save.navs()` and call `save.travel(entry)`. Never make up a

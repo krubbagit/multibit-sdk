@@ -83,7 +83,8 @@ show(save.inventory.count('credits'));                // always read numbers fro
   The token is that player's session; never log it or put it in a URL.
 - Read prices and rewards for display from the contract (`contract.actions[key].inputs[0].quantity`). Do not type them
   into your code: they would go stale when the rules change.
-- Draw from `save` after every call. It has no events.
+- Draw from `save` after every call, or let it tell you: `save.on('change', draw)` runs `draw` after each answer that changed
+  something.
 
 ## 5. Where the page may run
 
