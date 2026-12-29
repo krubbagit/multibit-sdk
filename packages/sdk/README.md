@@ -288,7 +288,7 @@ A refusal (not enough gold, on cooldown, server says no) is a normal result: `st
 
 | `kind` | Meaning |
 |---|---|
-| `unreachable` | No answer. The save is read again before its next use, so trying again is safe. |
+| `unreachable` | No answer, half an answer, or none within 30 seconds. The save is read again before its next use, so trying again is safe. |
 | `auth` | Not signed in. Call `players.guest()`, or ask a player with an email to sign in again. |
 | `rejected` | The server refused something other than an action, such as opening a save. |
 | `not-found` | No such game or save. |

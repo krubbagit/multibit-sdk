@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemoteBackend } from '../remote-backend';
 import { BackendError } from '../errors';
 import { EntityStatus, ProcessType, WorkflowType } from '../domain';
@@ -875,5 +875,45 @@ describe('token check before calls that need identity', () => {
     await backend.loadGame(42);
     await backend.catchUp();
     expect(calls[1].headers.authorization).toBe(`Bearer ${NEW_TOKEN}`);
+  });
+});
+
+describe('a request that hangs', () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  /** A loaded backend that knows process `p`, whose server has stopped answering. */
+  async function stuck() {
+    let answers = true;
+    const state = { ...wireState, jwtToken: undefined, processes: [{ processGuid: 'p', status: 9, quantity: 1 }] };
+    const fetchImpl = (() => (answers ? Promise.resolve(jsonResponse(200, { data: state })) : new Promise(() => undefined))) as typeof fetch;
+    const backend = new RemoteBackend({ baseUrl: BASE, tokens: testTokens(), fetchImpl, nowFn: () => 1_000_000 });
+    await backend.loadGame(42);
+    answers = false;
+    return backend;
+  }
+  const req = { processGuid: 'p2', procType: ProcessType.IsWorkflow, targetInvGuid: 't', quantity: 1 } as never;
+
+  it.each<[string, (b: RemoteBackend) => Promise<unknown>]>([
+    ['loadGame', b => b.loadGame(42)],
+    ['catchUp', b => b.catchUp()],
+    ['startProcess', b => b.startProcess(req)],
+    ['advanceProcess', b => b.advanceProcess('p', {} as never)],
+    ['endTurn', b => b.endTurn()],
+    ['inventoryForLocation', b => b.inventoryForLocation('loc')],
+    ['storiesForLocation', b => b.storiesForLocation('loc')],
+    ['locationStories', b => b.locationStories('loc')],
+  ])('%s gives up after 30 seconds', async (_, call) => {
+    const outcome = call(await stuck()).then(() => 'answered', (e: BackendError) => e.kind);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await Promise.race([outcome, 'still waiting'])).toBe('unreachable');
+  });
+
+  it('getGameConfig may take as long as it needs', async () => {
+    const backend = await stuck();
+    void backend.getGameConfig(7);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

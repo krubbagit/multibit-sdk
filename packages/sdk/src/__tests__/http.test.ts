@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRemoteHttp } from '../http';
 import { BackendError } from '../errors';
 import { emptyResponse, fakeFetch, jsonResponse, localStorage, setToken, testTokens, textResponse } from '../testing/fake-fetch';
@@ -129,6 +129,17 @@ describe('remote-http: errors', () => {
     expect(mock).not.toHaveBeenCalled();
   });
 
+  it.each([200, 400])('a body that stops halfway is unreachable, not an empty answer (HTTP %i)', async status => {
+    const cut = new ReadableStream({
+      start(body) {
+        body.enqueue(new TextEncoder().encode('{"data":[{"id"'));
+        body.error(new TypeError('network error'));
+      },
+    });
+    const { http: h } = http(new Response(cut, { status }));
+    expect((await errorOf(h.send({ method: 'GET', path: '/x' }))).kind).toBe('unreachable');
+  });
+
   it('never puts the token into an error message', async () => {
     const cases = [
       jsonResponse(400, { message: 'bad' }),
@@ -143,5 +154,44 @@ describe('remote-http: errors', () => {
       expect(e.message).not.toContain(SECRET);
       expect(String(e.stack ?? '')).not.toContain(SECRET);
     }
+  });
+});
+
+describe('remote-http: a time limit', () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  /** How a call stands: its error kind, or that nothing came yet. */
+  function watch(p: Promise<unknown>) {
+    const seen: { kind?: string } = {};
+    p.then(() => (seen.kind = 'answered'), (e: BackendError) => (seen.kind = e.kind));
+    return seen;
+  }
+  const hung = <T>(): Promise<T> => new Promise<T>(() => undefined);
+  const withFetch = (impl: typeof fetch) => createRemoteHttp({ baseUrl: BASE, tokens: testTokens(), fetchImpl: impl });
+
+  it.each<[string, typeof fetch]>([
+    ['no answer', () => hung()],
+    ['an answer without an end', async () => new Response(new ReadableStream(), { status: 200 })],
+  ])('gives up on %s as unreachable, and stops the request', async (_, impl) => {
+    let signal: AbortSignal | null | undefined;
+    const h = withFetch((url, init) => ((signal = init?.signal), impl(url, init)));
+    const call = watch(h.send({ method: 'GET', path: '/x', timeoutMs: 1000 }));
+    await vi.advanceTimersByTimeAsync(999);
+    expect([call.kind, signal?.aborted]).toEqual([undefined, false]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect([call.kind, signal?.aborted]).toEqual(['unreachable', true]);
+  });
+
+  it('waits as long as it takes without one', async () => {
+    const call = watch(withFetch(() => hung()).send({ method: 'GET', path: '/x' }));
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(call.kind).toBeUndefined();
+  });
+
+  it('leaves no timer behind', async () => {
+    const h = withFetch(async () => jsonResponse(200, { data: 1 }));
+    expect(await h.send({ method: 'GET', path: '/x', timeoutMs: 1000 })).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

@@ -16,7 +16,15 @@ export interface RequestSpec {
   body?: unknown;
   /** `required` (default): no token means an `auth` error and no request. `optional`: anonymous allowed. */
   auth?: 'required' | 'optional';
+  /** Gives up after this long, body included: the call is `unreachable` then. No limit by default. */
+  timeoutMs?: number;
 }
+
+/**
+ * For the calls a save makes while it is played: later calls wait for them, so one that hangs would hold up the save.
+ * The server itself can wait up to 15 seconds for its turn at a save.
+ */
+export const PLAY_TIMEOUT_MS = 30_000;
 
 export interface RemoteHttp {
   readonly baseUrl: string;
@@ -77,20 +85,7 @@ export function createRemoteHttp(options: RemoteHttpOptions): RemoteHttp {
       init.body = JSON.stringify(spec.body);
     }
 
-    let response: Response;
-    try {
-      response = await doFetch(`${baseUrl}${spec.path}`, init);
-    } catch {
-      throw new BackendError('unreachable', `Could not reach the API at ${baseUrl}`);
-    }
-
-    const status = response.status;
-    let text = '';
-    try {
-      text = await response.text();
-    } catch {
-      // A body we cannot read is handled like an empty one.
-    }
+    const { status, text } = await exchange(`${baseUrl}${spec.path}`, init, spec.timeoutMs);
     const body = parseBody(text);
 
     if (status >= 200 && status < 300) {
@@ -116,6 +111,29 @@ export function createRemoteHttp(options: RemoteHttpOptions): RemoteHttp {
       });
     }
     throw new BackendError('server', `The server returned an error (HTTP ${status}).`, { status });
+  }
+
+  /** The whole answer or `unreachable`: a body that stops halfway tells nothing about what the server did. */
+  async function exchange(url: string, init: RequestInit, timeoutMs: number | undefined): Promise<{ status: number; text: string }> {
+    const answer = async (): Promise<{ status: number; text: string }> => {
+      const response = await doFetch(url, init);
+      return { status: response.status, text: await response.text() };
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      if (timeoutMs === undefined) return await answer();
+      const abort = new AbortController();
+      init.signal = abort.signal;
+      // Raced and not only aborted: a `fetch` passed in by the page need not listen to the signal.
+      const tooLate = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => (reject(), abort.abort()), timeoutMs);
+      });
+      return await Promise.race([answer(), tooLate]);
+    } catch {
+      throw new BackendError('unreachable', `Could not reach the API at ${baseUrl}`);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   return {

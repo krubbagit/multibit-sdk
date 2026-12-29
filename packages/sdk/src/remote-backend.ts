@@ -18,7 +18,7 @@ import type {
 import { BackendError } from './errors';
 import type { AuthPort, BackendClock, GameBackend } from './port';
 import { createRemoteClock } from './clock';
-import { createRemoteHttp, type RemoteHttp, type TokenStore } from './http';
+import { PLAY_TIMEOUT_MS, createRemoteHttp, type RemoteHttp, type TokenStore } from './http';
 import { checkToken } from './token-check';
 import {
   cacheableWireProcess,
@@ -94,7 +94,7 @@ export class RemoteBackend implements GameBackend {
   async loadGame(gameStateId: number): Promise<GameState> {
     this.requireIdentity();
     const request = ++this.stateRequests;
-    const raw = await this.http.sendRequired<unknown>({ method: 'GET', path: `/GameState/${gameStateId}` });
+    const raw = await this.http.sendRequired<unknown>({ method: 'GET', path: `/GameState/${gameStateId}`, timeoutMs: PLAY_TIMEOUT_MS });
     return this.acceptState(raw, request);
   }
 
@@ -138,7 +138,7 @@ export class RemoteBackend implements GameBackend {
 
   async catchUp(): Promise<Process[]> {
     this.requireIdentity();
-    const raw = await this.http.send<unknown>({ method: 'GET', path: '/Processes/updateProcesses' });
+    const raw = await this.http.send<unknown>({ method: 'GET', path: '/Processes/updateProcesses', timeoutMs: PLAY_TIMEOUT_MS });
     if (raw === undefined) return [];
     if (!Array.isArray(raw)) {
       throw new BackendError('invalid-response', 'The API returned an invalid process list.');
@@ -156,6 +156,7 @@ export class RemoteBackend implements GameBackend {
       method: 'POST',
       path: '/Processes',
       body: toWireStart(req, gameStateId),
+      timeoutMs: PLAY_TIMEOUT_MS,
     });
     return dropInputEchoes(this.acceptProcess(raw), req);
   }
@@ -171,13 +172,14 @@ export class RemoteBackend implements GameBackend {
       method: 'PUT',
       path: `/Processes/${encodeURIComponent(processGuid)}`,
       body: toWireAdvance(cached, req, gameStateId),
+      timeoutMs: PLAY_TIMEOUT_MS,
     });
     return this.acceptProcess(raw);
   }
 
   async endTurn(): Promise<EndTurnResult> {
     this.requireIdentity();
-    const raw = await this.http.sendRequired<unknown>({ method: 'GET', path: '/Processes/endTurn' });
+    const raw = await this.http.sendRequired<unknown>({ method: 'GET', path: '/Processes/endTurn', timeoutMs: PLAY_TIMEOUT_MS });
     const result = mapEndTurn(raw);
     this.clock.observe(latestServerNow(result.processes));
     this.remember((raw as { processes: unknown[] }).processes);
@@ -190,6 +192,7 @@ export class RemoteBackend implements GameBackend {
     const raw = await this.http.send<unknown>({
       method: 'GET',
       path: `/Inventories/forLocation/${encodeURIComponent(locationInvGuid)}`,
+      timeoutMs: PLAY_TIMEOUT_MS,
     });
     if (raw === undefined) return [];
     if (!Array.isArray(raw)) throw new BackendError('invalid-response', 'The API returned an invalid inventory list.');

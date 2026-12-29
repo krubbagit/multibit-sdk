@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createClient, type ClientOptions } from '../client';
 import { generateContract } from '../contract/generate';
 import type { GameContract } from '../contract/types';
@@ -132,6 +132,23 @@ describe('lazy places (the default)', () => {
     w.since();
     await save.travel('toOverlook.travel');
     expect(w.since()).toEqual(['POST /Processes', ...readsOf(OVERLOOK)]);
+  });
+
+  it('a story read that hangs is given up, and the player has arrived', async () => {
+    const w = world(undefined, { [`GET /Stories/forLocation/${OVERLOOK}`]: () => new Promise<Response>(() => undefined) });
+    const save = await w.open();
+    vi.useFakeTimers();
+    try {
+      let arrived: unknown;
+      void save.travel('toOverlook.travel').then(result => (arrived = result));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(arrived).toMatchObject({ status: 'awarded', place: { key: 'overlook' } });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(save.inventory.list('place').map(i => i.key)).toContain('sharpeningStone');
+    expect(save.stories()).toEqual([]);
+    expect((await save.travel('toOverlook.travel')).status).toBe('awarded');
   });
 
   it('peek() knows places visited in this session, and reads nothing', async () => {
