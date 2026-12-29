@@ -163,7 +163,8 @@ The SDK sends one call at a time and in the order you made them: `run`, `travel`
   the usual `reason`, and nothing is sent: a `pickUp` made during a trip is `target_missing` after the arrival.
 - **It is checked against what `save` shows now**, not against what a call that still waits will bring. To use something that is
   still being picked up, `await` the `pickUp` first, or use [`optimistic`](#showing-results-at-once).
-- `run` acts on the thing it would have used when you made the call. If that is gone by its turn, it takes no other.
+- `run` acts on the thing it would have used when you made the call. If that is gone by its turn, it takes no other. The
+  exception is a call made after a refusal: the save is read again first, so a `run` without a `target` chooses at its turn.
 - The same thing twice at once is still refused with `in_progress`, and a second `foeTurn()` gives an empty list.
 - `foeTurn` waits for its turn too, so it sees a fight that a call before it starts.
 - `collect` answers at its turn, also when it has nothing to do yet.
