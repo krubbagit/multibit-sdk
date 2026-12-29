@@ -58,8 +58,10 @@ export function createPlayers(
     http.tokens.set(token);
   }
 
-  async function resume(): Promise<boolean> {
-    if (checkToken(http.tokens.get(), Date.now()).ok) return true;
+  const hasSession = (): boolean => checkToken(http.tokens.get(), Date.now()).ok;
+
+  async function signInAgain(): Promise<boolean> {
+    if (hasSession()) return true;
     http.tokens.clear();
     const guid = storage.getItem(guestKey);
     if (!guid) return false;
@@ -81,9 +83,17 @@ export function createPlayers(
     if (typeof token !== 'string' || !token) {
       throw new BackendError('invalid-response', 'The API did not return a session token.');
     }
-    http.tokens.set(token);
+    // A session that began in the meantime is newer, and can be that of an open save.
+    if (!hasSession()) http.tokens.set(token);
     return true;
   }
+
+  let resuming: Promise<boolean> | undefined;
+  /** One at a time: the token of a second one would come late and replace that of a save opened since. */
+  const resume = (): Promise<boolean> =>
+    (resuming ??= signInAgain().finally(() => {
+      resuming = undefined;
+    }));
 
   let signingIn: Promise<void> | undefined;
   return {
@@ -124,7 +134,7 @@ export function createPlayers(
       return true;
     },
     email() {
-      return checkToken(http.tokens.get(), Date.now()).ok ? (storage.getItem(emailKey) ?? undefined) : undefined;
+      return hasSession() ? (storage.getItem(emailKey) ?? undefined) : undefined;
     },
     signOut() {
       http.tokens.clear();

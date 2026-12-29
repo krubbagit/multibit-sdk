@@ -5,7 +5,7 @@ import { generateContract } from '../contract/generate';
 import { L579, LOC, PLAYER } from '../rules/__tests__/helpers';
 import { memoryStorage, type StorageAdapter } from '../storage';
 import { game579Raw } from '../testing/config-fixtures';
-import { deferred, settle } from '../testing/deferred';
+import { deferred, settle, type Deferred } from '../testing/deferred';
 import { jsonResponse, makeJwt } from '../testing/fake-fetch';
 import { BASE, GUID, data, server, wireSave } from '../testing/fake-server';
 
@@ -303,5 +303,75 @@ describe('one session, one open save', () => {
     expect(await first).toBeInstanceOf(BackendError);
     expect((await second.run('wood.buy')).status).toBe('awarded');
     expect(booked(s)).toEqual(bookedOn(2));
+  });
+
+  describe('an older opening whose session the server does not accept', () => {
+    async function slow(first: 'GET /GameState/1' | 'GET /GameState/latestForGame/579') {
+      const refusal = deferred<Response>();
+      const logins: Deferred<void>[] = [];
+      const s = server({
+        [first]: () => refusal.promise,
+        'GET /GameState/2': () => data(wireSave(2)),
+        'GET /Processes/updateProcesses': () => data([]),
+        'POST /Authentication/login': async () => {
+          logins.push(deferred());
+          await logins.at(-1)!.promise;
+          return data(makeJwt({}, 'logged-in'));
+        },
+        'POST /Processes': start,
+      });
+      const client = connect(s);
+      await client.players.guest();
+      return { s, client, refusal, logins };
+    }
+
+    it('shares its sign-in with the newer one, so none comes late', async () => {
+      const { s, client, refusal, logins } = await slow('GET /GameState/1');
+      const older = client.saves.load(1).catch((e: unknown) => e);
+      await settle();
+      refusal.resolve(refused(401));
+      await settle();
+      const newer = client.saves.load(2);
+      await settle();
+      const count = logins.length;
+      for (const login of logins.reverse()) {
+        login.resolve(); // that of the older one last, when there are two
+        await settle();
+      }
+      expect(await older).toBeInstanceOf(BackendError);
+      expect((await (await newer).run('wood.buy')).status).toBe('awarded');
+      expect(booked(s)).toEqual(bookedOn(2));
+      expect(count).toBe(1);
+    });
+
+    it('leaves the session of the newer one alone, also when it was looking for the latest save', async () => {
+      const { s, client, refusal, logins } = await slow('GET /GameState/latestForGame/579');
+      const older = client.saves.latestOrNew().catch((e: unknown) => e);
+      await settle();
+      const newer = await client.saves.load(2);
+      refusal.resolve(refused(401));
+      await settle();
+      for (const login of logins) login.resolve();
+      await settle();
+      expect((await newer.run('wood.buy')).status).toBe('awarded');
+      expect(booked(s)).toEqual(bookedOn(2));
+      expect(logins).toHaveLength(0);
+      expect(await older).toMatchObject({ kind: 'auth' });
+    });
+  });
+
+  it('a sign-in that is answered late leaves a session alone that began in the meantime', async () => {
+    const storage = memoryStorage();
+    await connect(server(), storage).players.guest();
+    storage.setItem(`multibit:${BASE}:579:token`, makeJwt({ exp: 1 }));
+    const login = deferred<Response>();
+    const account = makeJwt({}, 'email-account');
+    const s = server({ 'POST /Authentication/login': () => login.promise, 'POST /Authentication/emailCode/login': () => data(account) });
+    const { players } = connect(s, storage);
+    const resumed = players.resume();
+    expect(await players.signInWithCode('ann@example.com', '123456')).toBe(true);
+    login.resolve(data(makeJwt({}, 'logged-in')));
+    expect(await resumed).toBe(true);
+    expect(storage.getItem(`multibit:${BASE}:579:token`)).toBe(account);
   });
 });

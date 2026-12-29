@@ -81,7 +81,7 @@ export function createSaves<C extends GameContract>(
   };
 
   /** The server can refuse a token that still looks fine. Sign the same guest in again, once. */
-  async function signedIn<T>(call: () => Promise<T>, isWanted = () => true): Promise<T> {
+  async function signedIn<T>(call: () => Promise<T>, isWanted: () => boolean): Promise<T> {
     try {
       return await call();
     } catch (e) {
@@ -115,7 +115,8 @@ export function createSaves<C extends GameContract>(
     load: saveId => open(() => backend.loadGame(saveId), false),
     reset: saveId => open(() => backend.resetGame(saveId), true),
     async latestOrNew() {
-      const latest = await signedIn(() => backend.latestGame(gameId));
+      const before = openings;
+      const latest = await signedIn(() => backend.latestGame(gameId), () => before === openings);
       return latest === undefined ? saves.new() : saves.load(latest);
     },
   };
