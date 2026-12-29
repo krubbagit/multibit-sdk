@@ -20,8 +20,9 @@ export interface ClientOptions<C extends GameContract> {
   fetch?: typeof fetch;
   /**
    * What is read besides the place the player is at: nothing (`lazy`, the default, as the built-in client does),
-   * the places its navigation items lead to (`neighbors`), or every place (`all`). Reading ahead runs in the
-   * background and fills `save.peek()`; no call waits for it.
+   * the places its navigation items lead to (`neighbors`), or every place (`all`). In a 3D game also a function that
+   * chooses, such as `within(30)` of `@multibit/sdk/walk`. Reading ahead runs in the background and fills
+   * `save.peek()`, which `save.on('placeRead')` tells; no call waits for it.
    */
   places?: PlaceLoading;
   /**

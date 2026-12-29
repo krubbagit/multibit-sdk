@@ -1,4 +1,4 @@
-// The expected values are worked out by hand from the rules in the README and from the engine's contract (E-8). A point is one
+// The expected values are worked out by hand from what `walk.ts` promises and from the engine's contract (E-8). A point is one
 // of Three.js: x, height, y.
 import { describe, expect, it } from 'vitest';
 import { toLocal, toWorld } from '../coords';

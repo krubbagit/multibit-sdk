@@ -4,6 +4,7 @@
 import { EntityStatus } from './domain';
 import type { Guid, Inventory, InventoryChange, LocationStory, PlaceNode, PlaceScene, StoryDoc } from './domain';
 import type { GameBackend } from './port';
+import type { PlaceLayout } from './save';
 import { lyingAt, stored } from './state/inventory-model';
 import type { Snapshot } from './state/store';
 
@@ -12,8 +13,15 @@ import type { Snapshot } from './state/store';
  *  - `lazy`: nothing else.
  *  - `neighbors`: also, in the background, the places its navigation items lead to.
  *  - `all`: also, in the background, every place of the game.
+ *  - a function: also, in the background, the places it chooses, in a 3D game.
  */
-export type PlaceLoading = 'lazy' | 'neighbors' | 'all';
+export type PlaceLoading = 'lazy' | 'neighbors' | 'all' | PlaceChoice;
+
+/**
+ * Which places to read ahead, in that order: entries of `layout`, which is `save.layout()`. It is asked at opening and after
+ * each arrival, and only in a 3D game. `within` of `@multibit/sdk/walk` makes one that goes by distance.
+ */
+export type PlaceChoice = (here: PlaceLayout<any>, layout: readonly PlaceLayout<any>[]) => readonly { readonly id?: string }[];
 
 /** A place as last read from the save. `row` is the place itself; the store has it for a place visited. */
 interface Known {
@@ -45,7 +53,9 @@ export class Places {
   constructor(
     private readonly backend: GameBackend,
     private readonly gameId: number,
-    private readonly mode: PlaceLoading,
+    readonly mode: PlaceLoading,
+    /** Is told the node of each place that was read ahead. */
+    private readonly told: (node: number) => void,
   ) {}
 
   /** Reads the place the player is at now. `at` is what the store has, so what the player did where they were before is kept. */
@@ -97,11 +107,11 @@ export class Places {
   /**
    * Reads ahead as `mode` says, one place after another. A place that cannot be read is skipped, and is tried again
    * after the next arrival.
-   * @param targets ids of the nodes the current place leads to
+   * @param targets ids of the nodes to read, or what finds them; not used by `all`
    * @param node that of the current place, in a 3D game: a map whose rows are new is read again there in every mode, so that
    * the next step on it can be shown at once
    */
-  async prefetch(here: Guid, targets: readonly number[], isOpen: () => boolean, node?: number): Promise<void> {
+  async prefetch(here: Guid, targets: readonly number[] | (() => Promise<readonly number[]>), isOpen: () => boolean, node?: number): Promise<void> {
     const attempt = async (step: () => Promise<unknown>): Promise<void> => {
       if (isOpen()) await step().catch(() => undefined);
     };
@@ -117,13 +127,17 @@ export class Places {
         this.current.delete(this.mapOf.get(id) as number);
       }
     }
+    let ids = typeof targets === 'function' ? [] : targets;
     if (this.mode === 'all') {
       await attempt(async () => (this.maps ??= await this.backend.mapsOfGame(this.gameId)));
       for (const map of this.maps ?? []) {
         if (!this.current.has(map)) await attempt(() => this.readMap(map));
       }
+      ids = [...this.nodes.keys()];
+    } else if (typeof targets === 'function') {
+      await attempt(async () => (ids = await targets()));
     }
-    for (const id of this.mode === 'all' ? [...this.nodes.keys()] : targets) {
+    for (const id of ids) {
       await attempt(async () => {
         if (!this.nodes.has(id)) {
           const map = this.mapOf.get(id) ?? (await this.backend.mapOfNode(this.gameId, id));
@@ -133,10 +147,13 @@ export class Places {
         const row = node?.inventory;
         if (!isOpen()) return;
         if (row) {
-          if (row.inventoryGuid !== here && !this.known.has(row.inventoryGuid)) await this.read(row.inventoryGuid, row);
-        } else if (node?.isFixed && !this.scenes.has(id)) {
+          if (row.inventoryGuid === here || this.known.has(row.inventoryGuid)) return;
+          await this.read(row.inventoryGuid, row);
+        } else {
+          if (!node?.isFixed || this.scenes.has(id)) return;
           this.scenes.set(id, await this.backend.scene(this.gameId, id));
         }
+        this.told(id);
       });
     }
   }

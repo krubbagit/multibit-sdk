@@ -3,7 +3,7 @@ export type { Client, ClientOptions, Saves } from './client';
 export { BackendError } from './errors';
 export type { BackendErrorKind } from './errors';
 export type { Frame, Placement, Spot } from './placement';
-export type { PlaceLoading } from './places';
+export type { PlaceChoice, PlaceLoading } from './places';
 export type { Players } from './players';
 export type {
   ActionResult,

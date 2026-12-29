@@ -314,7 +314,7 @@ export async function open(rows: Row[] = [], { is3d = true, optimistic = false, 
   const sent = (): Row[] => s.calls.filter(c => c.route === 'POST /Processes').map(c => JSON.parse(c.body ?? ''));
   const here = (): Row => Object.fromEntries(save.inventory.list('place').filter(i => i.key !== 'toOverlook').map(i => [i.id, i.placement]));
   const bag = (): string[] => save.inventory.list().filter(i => i.key !== 'gold').map(i => `${i.id}:${i.quantity}`);
-  return { s, save, world, fates, control, undone, sent, here, bag, codes: () => undone.map(u => [u.call, u.subject, u.reason.code]) };
+  return { s, client, save, world, fates, control, undone, sent, here, bag, codes: () => undone.map(u => [u.call, u.subject, u.reason.code]) };
 }
 
 export const at = (x: number, y: number, z = 0, more: Row = {}): Row => ({ x, y, z, yaw: 0, scale: 1, mirror: false, ...more });

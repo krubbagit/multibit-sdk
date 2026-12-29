@@ -6,7 +6,7 @@ import type { GameConfig, GameState, Guid, Inventory, InventoryChange, PlaceNode
 import { NOT_CARRIED, canEquip, planEquip, planUnequip, predictSlot, slotsOf, wornIn, type ReadySlot } from './equipment';
 import { BackendError, type BackendErrorKind } from './errors';
 import { placementOf, pointOf, standsAt, type Frame, type Placement, type Spot } from './placement';
-import { Places, type PlaceLoading } from './places';
+import { Places, type PlaceChoice, type PlaceLoading } from './places';
 import type { GameBackend } from './port';
 import { predictEnter, predictRun, predictTransfer } from './predict';
 import { CommandQueue, type Command, type Step } from './queue';
@@ -343,6 +343,9 @@ export class Save<C extends GameContract> {
   private readonly store: SaveStore;
   private readonly places: Places;
   private prefetching: Promise<void> = Promise.resolve();
+  private arrivals = 0;
+  /** What was confirmed when it was last shown. When `confirmed` is another one, an answer is being taken in. */
+  private base: Snapshot;
   private readonly keyOfResource = new Map<number, ResourceKey<C>>();
   private readonly keyOfLevel = new Map<number, ResourceKey<C>>();
   private readonly keyOfWorkflow = new Map<Guid, ActionKey<C>>();
@@ -380,7 +383,8 @@ export class Save<C extends GameContract> {
   ) {
     this.id = state.gameStateId;
     this.store = new SaveStore(config, state, backend.clock.now(), changes => this.places.change(changes));
-    this.places = new Places(backend, contract.gameId, places);
+    this.base = this.store.confirmed;
+    this.places = new Places(backend, contract.gameId, places, node => this.readAhead(node));
     for (const [key, resource] of Object.entries(contract.resources)) {
       this.keyOfResource.set(resource.id, key as ResourceKey<C>);
       for (const level of resource.levels) this.keyOfLevel.set(level.id, key as ResourceKey<C>);
@@ -412,6 +416,8 @@ export class Save<C extends GameContract> {
    * is told right after. Only with `optimistic`.
    */
   on(event: 'rollback', listener: (undone: Rollback) => void): () => void;
+  /** Calls the listener for each place that was read ahead: `peek` has it from then on. */
+  on(event: 'placeRead', listener: (place: Place<C>) => void): () => void;
   on(event: string, listener: (news: any) => void): () => void {
     const entry = { event, tell: listener };
     this.listeners.add(entry);
@@ -745,14 +751,36 @@ export class Save<C extends GameContract> {
 
   /** @internal starts reading ahead from the current place; nothing waits for it */
   prefetch(): void {
+    const arrival = ++this.arrivals;
     this.prefetching = this.prefetching.then(async () => {
       const { confirmed } = this.store;
       const here = confirmed.locationInvGuid;
       if (!here) return;
+      const { mode } = this.places;
       const targets = this.navsIn(confirmed).map(n => this.store.index.workflow(this.contract.actions[n.action].workflowGuid)?.destNodeId);
       const node = this.is3d ? confirmed.row(here)?.nodeId : undefined;
-      await this.places.prefetch(here, targets.filter(id => id !== undefined), () => this.isOpen(this), node);
+      await this.places.prefetch(
+        here,
+        typeof mode === 'function' ? () => this.chosen(mode, here) : targets.filter(id => id !== undefined),
+        // A walking player is soon somewhere else, where other places are near.
+        () => this.isOpen(this) && (!this.is3d || arrival === this.arrivals),
+        node,
+      );
     });
+  }
+
+  private async chosen(choose: PlaceChoice, guid: Guid): Promise<number[]> {
+    const layout = await this.layout();
+    const here = layout.find(p => p.id === this.placeOf(guid, this.store.confirmed)?.id);
+    return here ? choose(here, layout).map(p => Number(p.id)).filter(id => this.places.mapOf.has(id)) : [];
+  }
+
+  private readAhead(node: number): void {
+    if (!this.isOpen(this)) return;
+    // They may be shown in it, or as having passed through. Half an answer must not be shown: that comes when it is complete.
+    if (this.isAhead && this.base === this.store.confirmed) this.show(this.queue.fold(this.base));
+    const place = this.peek({ id: String(node), key: undefined, name: '' });
+    if (place) this.tell('placeRead', { id: place.id, key: place.key, name: place.name });
   }
 
   // ---- internals ------------------------------------------------------------------------------
@@ -760,6 +788,7 @@ export class Save<C extends GameContract> {
   /** Shows what is confirmed, and what the calls that wait are expected to do to it. */
   private publish(): void {
     const { confirmed } = this.store;
+    this.base = confirmed;
     const next = this.optimistic ? this.queue.fold(confirmed) : confirmed;
     for (const undone of this.undone.splice(0)) this.tell('rollback', undone);
     this.show(next);
