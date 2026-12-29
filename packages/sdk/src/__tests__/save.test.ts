@@ -537,6 +537,27 @@ describe('run', () => {
     });
   });
 
+  describe('with the same thing held by a companion', () => {
+    const companion = inv({ inventoryGuid: 'companion', resourceLevelId: L579.frono, rscType: ResourceType.Character, parentInvGuid: LOC });
+    const held = inv({ resourceLevelId: L579.lumber, quantity: 9, parentInvGuid: 'companion' });
+    const bagLumber = inv({ resourceLevelId: L579.lumber, quantity: 6, parentInvGuid: PLAYER });
+    const everywhere = inv({ resourceLevelId: L579.lumber, quantity: 5 });
+    const usable = (config: GameConfig): void => {
+      Object.assign(findWorkflow(config, L579.wood, WorkflowType.Sell), { resourceLevelId: L579.lumber, workflowType: WorkflowType.Open, specs: [] });
+    };
+
+    it.each([
+      ['the companion\'s when there is no other', [], held],
+      ['the one in the bag first', [bagLumber], bagLumber],
+      ['one that is everywhere first', [everywhere], everywhere],
+    ])('uses %s', async (_, others, used) => {
+      const w = world({ config: usable, extra: [companion, held, ...others] });
+      const save = await w.saves.new();
+      expect((await save.run('wood.sell')).status).toBe('awarded');
+      expect(argsOf(w.backend, 'startProcess')).toMatchObject([{ targetInvGuid: used.inventoryGuid }]);
+    });
+  });
+
   it('a harvest sends the gear that can do it', async () => {
     const axe = inv({ resourceLevelId: L579.axe1, rscType: ResourceType.Gear, parentInvGuid: PLAYER });
     const w = world({ extra: [axe] });

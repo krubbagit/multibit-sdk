@@ -14,7 +14,7 @@ import { buyList, sellList } from './rules/lists';
 import { completionRequest, effectiveTotals, processProgress, requiresUnpack, workflowOf } from './rules/process-timing';
 import { requirementLines } from './rules/requirement-message';
 import { effectiveTags, missingRequirements } from './rules/requirements';
-import { isLive, scopeOf } from './rules/view';
+import { isLive } from './rules/view';
 import { buildStartRequest } from './start-request';
 import { SaveStore, collectChanges, placeAfter } from './state/store';
 import { isMovable, isUsableChest, planTransfer, transferRefusal, withoutOtherSide, type ReadyTransfer, type TransferOrder } from './transfers';
@@ -631,7 +631,7 @@ export class Save<C extends GameContract> {
     }
   }
 
-  /** Rows the action can be used on: what is here first, then what the player carries. */
+  /** Rows the action can be used on: what is here first, then what the player carries, and last what someone else holds. */
   private targets(workflow: WorkflowDef): Inventory[] {
     const { index, view } = this.store;
     const ofLevel = (i: Inventory): boolean => i.resourceLevelId === workflow.resourceLevelId;
@@ -647,15 +647,15 @@ export class Save<C extends GameContract> {
     }
     if (workflow.workflowType === WorkflowType.Buy) return buyList(view, index).filter(ofLevel);
     if (workflow.workflowType === WorkflowType.Sell) return sellList(view, index).filter(ofLevel);
-    const order = { location: 0, player: 1, global: 2 };
-    const rank = (i: Inventory): number => order[scopeOf(i.parentInvGuid, view.playerCharInvGuid)];
+    const order = [view.locationInvGuid ?? '', view.playerCharInvGuid, undefined];
+    const rank = ({ parentInvGuid: at }: Inventory): number => (order.includes(at) ? order.indexOf(at) : order.length);
     // A turned-in quest and a beaten foe stay as rows. They are over.
     const once = workflow.workflowType === WorkflowType.Complete || workflow.workflowType === WorkflowType.Attack;
     const over = (i: Inventory): boolean => once && i.status === EntityStatus.Completed;
     // What is in a chest has to be taken out first. The server would use it up where it lies.
-    const inReach = ({ parentInvGuid: at }: Inventory): boolean =>
-      at === undefined || at === view.playerCharInvGuid || at === view.locationInvGuid;
-    return this.store.rows(i => ofLevel(i) && inReach(i) && !i.inShop && !over(i)).sort((a, b) => rank(a) - rank(b));
+    const inChest = ({ parentInvGuid: at }: Inventory): boolean =>
+      at !== undefined && index.level(this.store.row(at)?.resourceLevelId ?? -1)?.rscType === ResourceType.Chest;
+    return this.store.rows(i => ofLevel(i) && !inChest(i) && !i.inShop && !over(i)).sort((a, b) => rank(a) - rank(b));
   }
 
   private async collectOnce(processId: Guid): Promise<ActionResult<C>> {
