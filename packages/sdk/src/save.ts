@@ -158,6 +158,8 @@ export interface Place<C extends GameContract> {
  */
 export interface PlaceLayout<C extends GameContract> extends Place<C>, Frame {
   readonly id: string;
+  /** Places with the same `map` are on one map of the game, and only their positions can be compared. */
+  readonly map: string;
   /** Undefined also for a place that the game picks at random, until the save has it. */
   readonly key: PlaceKey<C> | undefined;
   /** A box around the origin in x and y, from the height of the origin up. Not set when the game gives none. */
@@ -375,7 +377,7 @@ export class Save<C extends GameContract> {
     private readonly optimistic: boolean,
   ) {
     this.id = state.gameStateId;
-    this.store = new SaveStore(config, state, backend.clock.now());
+    this.store = new SaveStore(config, state, backend.clock.now(), changes => this.places.change(changes));
     this.places = new Places(backend, contract.gameId, places);
     for (const [key, resource] of Object.entries(contract.resources)) {
       this.keyOfResource.set(resource.id, key as ResourceKey<C>);
@@ -448,6 +450,7 @@ export class Save<C extends GameContract> {
       const row = shown.items.find(i => i.nodeId === nodeId) ?? inventory;
       return {
         id: String(nodeId),
+        map: String(this.places.mapOf.get(nodeId)),
         key: (row ? this.keyOfLevel.get(row.resourceLevelId) : this.keyOfResource.get(resourceId)) as string as PlaceKey<C> | undefined,
         name: name || (row ? this.nameOf(row) : index.resource(resourceId)?.name) || '',
         origin,
@@ -483,28 +486,35 @@ export class Save<C extends GameContract> {
   /**
    * Another place: one visited since the save was opened, as the player left it, or one read ahead (see `places` in
    * `createClient`). The current place is as `save` shows it. Undefined when it was not read. Makes no request.
-   * When two places are the same location, it gives the one read first, which need not be the current one: see its `id`.
+   * Pass an entry of `layout()` where there is one. By its key, of two places that are the same location it gives the one read
+   * first, which need not be the current one: see its `id`.
    */
-  peek(place: PlaceKey<C>): PlacePreview<C> | undefined {
+  peek(place: PlaceKey<C> | Place<C>): PlacePreview<C> | undefined {
     const { shown } = this.store;
+    const wanted: { readonly id?: string; readonly key?: string } = typeof place === 'string' ? { key: place } : place;
+    const isWanted = (id: string | undefined, key: string | undefined): boolean => (wanted.id ? id === wanted.id : !!key && key === wanted.key);
     for (const [guid, { row = shown.row(guid), items }] of this.places.known) {
-      if (!row || this.keyOfLevel.get(row.resourceLevelId) !== place) continue;
+      if (!row) continue;
+      const key = this.keyOfLevel.get(row.resourceLevelId) as string as PlaceKey<C> | undefined;
+      const id = this.placeId(row);
+      if (!isWanted(id.id, key)) continue;
       return {
-        ...this.placeId(row),
-        key: place,
+        ...id,
+        key,
         name: this.nameOf(row),
         from: 'save',
         ...(row.fullImgPath ? { imageUrl: row.fullImgPath } : {}),
-        items: (guid === this.places.here && guid === shown.locationInvGuid ? shown.items : items)
+        items: (guid === shown.locationInvGuid ? shown.items : items)
           .filter(i => i.parentInvGuid === guid && i.inventoryGuid !== shown.playerCharInvGuid && !i.inShop && isLive(i))
           .map(i => ({ id: i.inventoryGuid, ...this.look(i), ...this.standing(i) })),
       };
     }
     for (const [id, scene] of this.places.scenes) {
-      if (this.keyOfResource.get(scene.resourceId) !== place) continue;
+      const key = this.keyOfResource.get(scene.resourceId) as string as PlaceKey<C> | undefined;
+      if (!isWanted(String(id), key)) continue;
       return {
         id: String(id),
-        key: place,
+        key,
         name: scene.name,
         from: 'scene',
         ...(scene.imgPath ? { imageUrl: scene.imgPath } : {}),
@@ -1130,6 +1140,8 @@ export class Save<C extends GameContract> {
       this.prefetch();
     } catch {
       this.stale = true;
+      const items = now && this.places.arriveUnread(now, this.store.confirmed);
+      if (items) this.store.confirmed = this.store.confirmed.withPlace(items);
     }
   }
 
@@ -1196,7 +1208,7 @@ export class Save<C extends GameContract> {
   private async withPlace(at: Snapshot): Promise<Snapshot> {
     this.assertOpen();
     const place = at.locationInvGuid;
-    return place ? at.withPlace(await this.places.arrive(place, at.row(place), this.store.confirmed.items)) : at;
+    return place ? at.withPlace(await this.places.arrive(place, at.row(place), this.store.confirmed)) : at;
   }
 
   private describe(p: Process, at: Snapshot): RunningProcess<C> {

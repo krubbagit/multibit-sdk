@@ -225,6 +225,64 @@ describe('peek', () => {
     expect(save.peek('startLocation')?.items.map(i => i.id)).toEqual(['go']);
   });
 
+  it('a failed read on arrival leaves the place as it was read ahead, and does not empty the one that was left', async () => {
+    let down = false;
+    const routes: Routes = {
+      [`GET /LocationMaps/forGameNode/579/${OVERLOOK_NODE}`]: () => data({ locationMapId: 7 }),
+      'GET /LocationNodes/forMap/7': () => data([{ locationNodeId: OVERLOOK_NODE, nodeType: 2, resourceId: 29610, invItem: places[OVERLOOK] }]),
+    };
+    const { save, seen } = await moving({ isDown: () => down, places: 'neighbors', routes });
+    await save.whenPrefetched();
+    down = true;
+    await save.travel('toOverlook.travel');
+    expect(save.inventory.list('place').map(i => i.id)).toEqual(['back']);
+    down = false;
+    await save.travel('toOverlook.travel');
+    expect([save.place?.key, save.peek('overlook')?.items.map(i => i.id)]).toEqual(['startLocation', ['back']]);
+    down = true;
+    await save.travel('toOverlook.travel');
+    down = false;
+    await save.catchUp();
+    expect(seen('startLocation')).toEqual([['log', at(0, 0)]]);
+  });
+
+  it('keeps what is in a chest of the place that was left', async () => {
+    const chest = [thing('crate', CRATE, { rscType: 22 }), wood('inside', { parentInvGuid: 'crate' }), nav('go', LOC)];
+    const { save } = await moving({ routes: { [`GET /Inventories/forLocation/${LOC}`]: () => data(chest) } });
+    await save.travel('toOverlook.travel');
+    expect(save['places'].known.get(LOC)?.items.map(i => i.inventoryGuid)).toEqual(['crate', 'inside', 'go']);
+    expect(save.peek('startLocation')?.items.map(i => i.id)).toEqual(['crate', 'go']);
+  });
+
+  describe('an action that ends while the player is somewhere else', () => {
+    const ended = async (affectedInventory: Row[], isAuto = false) => {
+      let processes: Row[] = [];
+      const w = await moving({ routes: { 'GET /Processes/updateProcesses': () => data(processes) } });
+      await w.save.travel('toOverlook.travel');
+      const process = { processGuid: 'p', status: 5, affectedInventory };
+      processes = isAuto ? [{ processGuid: 'q', status: 5, affectedInventory: [], autoProcesses: [process] }] : [process];
+      await w.save.catchUp();
+      return w;
+    };
+
+    it.each([false, true])('what it made is in the place that was left (automatic: %s)', async isAuto => {
+      const { save, seen } = await ended([wood('made', { x: 3, y: 0, qtyChg: 1 }), wood('log', { x: 0, y: 0, quantity: 4, qtyChg: 3 })], isAuto);
+      expect(seen('startLocation')).toEqual([['log', at(0, 0)], ['made', at(3, 0)]]);
+      expect(save.peek('startLocation')?.items.find(i => i.id === 'log')?.quantity).toBe(4);
+      expect(seen('overlook')).toEqual([]);
+    });
+
+    it.each<[string, Row]>([['used up', { quantity: 0, qtyChg: -1 }], ['deleted', { status: 3 }], ['brought to the player', { parentInvGuid: PLAYER }]])('what it %s there is gone', async (_, more) => {
+      const { seen } = await ended([wood('log', more)]);
+      expect(seen('startLocation')).toEqual([]);
+    });
+
+    it('what it did in a place nobody has read is not known', async () => {
+      const { save } = await ended([wood('far', { parentInvGuid: 'elsewhere', qtyChg: 1 })]);
+      expect([...save['places'].known.keys()]).toEqual([LOC, OVERLOOK]);
+    });
+  });
+
   it('a read ahead that is slower than a visit does not bring back how it was before', async () => {
     let release: () => void = () => undefined;
     const routes: Routes = {
@@ -294,9 +352,9 @@ describe('layout()', () => {
     expect(layoutReads(s.routes())).toEqual([]); // not before it is asked for
     const origin = { x: 10, y: -20.5, z: 1.5 };
     expect(await save.layout()).toStrictEqual([
-      { id: '5341', key: 'startLocation', name: 'Airlock', ...NOWHERE },
-      { id: '5342', key: 'overlook', name: 'Overlook', origin, yaw: 90, size: { x: 8, y: 6, z: 3 } },
-      { id: '5344', key: 'overlook', name: 'Overlook', origin, yaw: 0 },
+      { id: '5341', key: 'startLocation', name: 'Airlock', map: '7', ...NOWHERE },
+      { id: '5342', key: 'overlook', name: 'Overlook', map: '7', origin, yaw: 90, size: { x: 8, y: 6, z: 3 } },
+      { id: '5344', key: 'overlook', name: 'Overlook', map: '8', origin, yaw: 0 },
     ]);
     expect(layoutReads(s.routes())).toEqual([MAPS, NODES, 'GET /LocationNodes/forMap/8']);
   });
@@ -349,6 +407,40 @@ describe('layout()', () => {
     expect(layout.find(p => p.id === save.place?.id)?.origin.x).toBe(99);
   });
 
+  it('peek() takes an entry: it gives that place, also when another one is the same location', async () => {
+    const twin = { ...overlook, locationNodeId: TWIN_NODE };
+    const rows = [placeRow(LOC, OVERLOOK_LEVEL, OVERLOOK_NODE), placeRow('other', OVERLOOK_LEVEL, TWIN_NODE)];
+    const drawn = { ...start, name: undefined };
+    const { save } = await open({
+      places: 'all',
+      here: [wood('mine')],
+      routes: onMap([{ ...overlook, invItem: rows[0] }, { ...twin, invItem: rows[1] }, drawn], rows, {
+        'GET /Inventories/forLocation/other': () => data([wood('theirs', { parentInvGuid: 'other' })]),
+        'GET /Stories/forLocation/other': () => data([]),
+        'GET /LocationStories/forLocation/other': () => data([]),
+        [`GET /LocationNodes/sceneSnapshot/579/${START_NODE}`]: () => data({ ...(game579Scenes[0] as object), resourceId: START_RESOURCE }),
+      }),
+    });
+    await save.whenPrefetched();
+    const layout = await save.layout();
+    const ids = (place: Parameters<typeof save.peek>[0]) => [save.peek(place)?.id, save.peek(place)?.items.map(i => i.id)];
+    expect(ids(layout[0])).toEqual(['5342', ['mine']]);
+    expect(ids(layout[1])).toEqual(['5344', ['theirs']]);
+    expect(ids('overlook')).toEqual(['5342', ['mine']]);
+    expect(save.peek(layout[1])).toMatchObject({ key: 'overlook', from: 'save' });
+    expect(save.peek(layout[2])).toMatchObject({ id: '5341', key: 'startLocation', from: 'scene' });
+    // One without an id is looked up by its key.
+    expect(ids({ key: 'overlook', name: '' })).toEqual(['5342', ['mine']]);
+    expect(save.peek({ id: '1', key: 'overlook', name: '' })).toBeUndefined();
+    expect(save.peek({ key: undefined, name: '' })).toBeUndefined();
+  });
+
+  it('peek() with the entry of the current place needs no reading ahead', async () => {
+    const { save } = await open({ routes: onMap([start]), here: [wood('mine')] });
+    const [place] = await save.layout();
+    expect(save.peek(place)?.items.map(i => i.id)).toEqual(['mine']);
+  });
+
   it('a place picked at random has the key of what the save has there, at each call', async () => {
     const random = { locationNodeId: RANDOM_NODE, nodeType: 1, resourceId: null, originX: 5 };
     let rows = [placeRow(LOC, L579.startLocation, START_NODE)];
@@ -360,7 +452,7 @@ describe('layout()', () => {
         'POST /Processes': () => jsonResponse(400, { message: 'No.' }),
       },
     });
-    expect((await save.layout())[1]).toStrictEqual({ id: '5343', key: undefined, name: '', ...NOWHERE, origin: { x: 5, y: 0, z: 0 } });
+    expect((await save.layout())[1]).toStrictEqual({ id: '5343', key: undefined, name: '', map: '7', ...NOWHERE, origin: { x: 5, y: 0, z: 0 } });
     rows = [...rows, placeRow('random', OVERLOOK_LEVEL, RANDOM_NODE)];
     await save.run('wood.buy'); // refused, so the next call reads the save again
     await save.catchUp();

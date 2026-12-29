@@ -12,6 +12,21 @@ export function modelFromState(state: GameState): InventoryModel {
   return { byGuid: new Map(state.inventory.map(i => [i.inventoryGuid, i])) };
 }
 
+/** Walks up from a row, through what holds it, to the first of these. Something else, or undefined, when none of them holds it. */
+function heldBy({ byGuid }: InventoryModel, row: Inventory, holders: readonly Guid[]): Guid | undefined {
+  const seen = new Set<Guid>(); // a row can end up inside itself
+  let at = row.parentInvGuid;
+  while (at !== undefined && !holders.includes(at) && !seen.has(at)) {
+    seen.add(at);
+    at = byGuid.get(at)?.parentInvGuid;
+  }
+  return at;
+}
+
+/** What lies at a place, with what is in it. Not the player, who can be there, and nothing they carry. */
+export const lyingAt = (model: InventoryModel, place: Guid, playerCharInvGuid: Guid): Inventory[] =>
+  [...model.byGuid.values()].filter(row => row.inventoryGuid !== playerCharInvGuid && heldBy(model, row, [playerCharInvGuid, place]) === place);
+
 /**
  * Replaces everything that lives at the location with a fresh `forLocation` read. The player
  * object (whose parent is the location), every global row and all the player carries are kept, also what
@@ -23,25 +38,16 @@ export function replaceLocation(
   rows: readonly Inventory[],
   playerCharInvGuid: Guid,
 ): InventoryModel {
-  const carried = (row: Inventory): boolean => {
-    const seen = new Set<Guid>(); // a row can end up inside itself
-    let at = row.parentInvGuid;
-    while (at !== undefined && at !== playerCharInvGuid && !seen.has(at)) {
-      seen.add(at);
-      at = model.byGuid.get(at)?.parentInvGuid;
-    }
-    return at === playerCharInvGuid;
-  };
   const next = new Map<Guid, Inventory>();
   for (const [guid, row] of model.byGuid) {
-    if (guid === playerCharInvGuid || row.parentInvGuid === undefined || carried(row)) next.set(guid, row);
+    if (guid === playerCharInvGuid || row.parentInvGuid === undefined || heldBy(model, row, [playerCharInvGuid]) === playerCharInvGuid) next.set(guid, row);
   }
   for (const row of rows) next.set(row.inventoryGuid, row);
   return { byGuid: next };
 }
 
 /** A change row without its response-only fields. */
-function stored(change: InventoryChange, previous: Inventory | undefined): Inventory {
+export function stored(change: InventoryChange, previous: Inventory | undefined): Inventory {
   const { qtyChg: _qtyChg, leveledUpTo: _leveledUpTo, ...row } = change;
   const result: Inventory = { ...row };
   if (result.assignedToProcessGuid === undefined && previous?.assignedToProcessGuid !== undefined) {

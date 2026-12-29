@@ -1,8 +1,11 @@
 // What a save knows about its places: what stands there, the stories that play on arrival, and what could be
 // read ahead. The place the player is at lives in the store; this holds the rest for as long as the save is open.
 
-import type { Guid, Inventory, LocationStory, PlaceNode, PlaceScene, StoryDoc } from './domain';
+import { EntityStatus } from './domain';
+import type { Guid, Inventory, InventoryChange, LocationStory, PlaceNode, PlaceScene, StoryDoc } from './domain';
 import type { GameBackend } from './port';
+import { lyingAt, stored } from './state/inventory-model';
+import type { Snapshot } from './state/store';
 
 /**
  * How places are read. The place the player arrives at is always read at once.
@@ -30,7 +33,8 @@ export class Places {
 
   private readonly storyReads = new Map<Guid, Promise<void>>();
   private readonly nodes = new Map<number, PlaceNode>();
-  private readonly mapOf = new Map<number, number>();
+  /** The map each place is on, by node id. */
+  readonly mapOf = new Map<number, number>();
   private maps: readonly number[] | undefined;
   private everything: Promise<readonly PlaceNode[]> | undefined;
   /** Maps whose places in `nodes` are up to date. */
@@ -42,13 +46,41 @@ export class Places {
     private readonly mode: PlaceLoading,
   ) {}
 
-  /** Reads the place the player is at now. `rows` is what the store has, so what the player did where they were before is kept. */
-  async arrive(guid: Guid, row: Inventory | undefined, rows: readonly Inventory[]): Promise<readonly Inventory[]> {
-    const { here } = this;
-    if (here && here !== guid) this.known.set(here, { ...this.known.get(here), items: rows.filter(i => i.parentInvGuid === here) });
+  /** Reads the place the player is at now. `at` is what the store has, so what the player did where they were before is kept. */
+  async arrive(guid: Guid, row: Inventory | undefined, at: Snapshot): Promise<readonly Inventory[]> {
+    this.leave(guid, at);
     const items = await this.read(guid, row);
     this.here = guid;
     return items;
+  }
+
+  /** For an arrival whose read failed: what was known of the place, which has to do until the next read. */
+  arriveUnread(guid: Guid, at: Snapshot): readonly Inventory[] | undefined {
+    const known = this.here === guid ? undefined : this.known.get(guid);
+    if (!known) return undefined;
+    this.leave(guid, at);
+    this.here = guid;
+    return known.items;
+  }
+
+  private leave(next: Guid, at: Snapshot): void {
+    const { here } = this;
+    if (here && here !== next) this.known.set(here, { ...this.known.get(here), items: lyingAt(at, here, at.playerCharInvGuid) });
+  }
+
+  /** What an answer did in the places the player is not at, such as an action that ended there. The store has the one they are at. */
+  change(changes: readonly InventoryChange[]): void {
+    for (const [guid, place] of this.known) {
+      if (guid === this.here) continue;
+      const items = new Map(place.items.map(i => [i.inventoryGuid, i]));
+      for (const row of changes) {
+        const { inventoryGuid: id, parentInvGuid: holder = '' } = row;
+        const isThere = row.quantity !== 0 && row.status !== EntityStatus.Deleted && (holder === guid || items.has(holder));
+        if (isThere) items.set(id, stored(row, items.get(id)));
+        else items.delete(id);
+      }
+      this.known.set(guid, { ...place, items: [...items.values()] });
+    }
   }
 
   /** Stories are read once per place, what stands there every time: the game goes on while the player is away. */

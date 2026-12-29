@@ -124,7 +124,8 @@ export class SaveStore {
   confirmed: Snapshot;
   shown: Snapshot;
 
-  constructor(config: GameConfig, state: GameState, nowMs: number) {
+  /** @param elsewhere is given the rows of each answer too, for the places the player is not at */
+  constructor(config: GameConfig, state: GameState, nowMs: number, private readonly elsewhere?: (changes: readonly InventoryChange[]) => void) {
     this.index = buildConfigIndex(config);
     this.confirmed = this.shown = this.snapshot(state, nowMs);
   }
@@ -158,6 +159,7 @@ export class SaveStore {
     const locationInvGuid = placeAfter(changes, playerCharInvGuid) ?? this.confirmed.locationInvGuid;
     const { byGuid } = applyChanges(this.confirmed, changes, playerCharInvGuid, locationInvGuid);
     this.confirmed = this.confirmed.with({ byGuid, locationInvGuid });
+    this.elsewhere?.(changes);
   }
 
   applyEndTurn(result: EndTurnResult, nowMs: number): void {
