@@ -1,7 +1,7 @@
 // One open save, in the terms a front end uses: actions, items and processes by contract key.
 
 import type { ActionKey, GameContract, NavKey, PlaceKey, ResourceKey, StatKey, StoryKey } from './contract/types';
-import { EntityStatus, NULL_GUID, ProcessType, ResourceType, SpecType, WorkflowType, classifyProcess, newGuid } from './domain';
+import { EntityStatus, ProcessType, ResourceType, SpecType, WorkflowType, classifyProcess } from './domain';
 import type { GameConfig, GameState, Guid, Inventory, InventoryChange, Process, ResourceTagDef, WorkflowDef } from './domain';
 import { BackendError } from './errors';
 import { Places, type PlaceLoading } from './places';
@@ -16,6 +16,7 @@ import { effectiveTags, missingRequirements } from './rules/requirements';
 import { scopeOf } from './rules/view';
 import { buildStartRequest } from './start-request';
 import { SaveStore, collectChanges, placeAfter } from './state/store';
+import { isMovable, planTransfer, type TransferKind } from './transfers';
 
 /** Where an item is: carried by the player, lying at the current place, or on sale. */
 export type Where = 'player' | 'place' | 'shop';
@@ -888,7 +889,7 @@ export class Save<C extends GameContract> {
   }
 
   private item(i: Inventory, where: Where): Item<C> {
-    const move = where === 'place' ? { canPickUp: true as const } : { canDrop: true as const };
+    const { index } = this.store;
     const tags = i.tags.flatMap(t => {
       const stat = this.statOf(t);
       return stat ? [[stat, { value: t.value, max: t.max }] as const] : [];
@@ -898,7 +899,8 @@ export class Save<C extends GameContract> {
       level: this.levelOf(i),
       where,
       ...this.look(i),
-      ...(where !== 'shop' && this.movable(i, where) ? move : {}),
+      ...(where === 'place' && isMovable('pickUp', i, index) ? { canPickUp: true as const } : {}),
+      ...(where === 'player' && isMovable('drop', i, index) ? { canDrop: true as const } : {}),
       ...(i.status === EntityStatus.Completed && FINISHABLE.includes(i.rscType) ? { done: true as const } : {}),
       ...(tags.length > 0 ? { stats: Object.fromEntries(tags) as Item<C>['stats'] } : {}),
     };
@@ -910,42 +912,27 @@ export class Save<C extends GameContract> {
     return (Object.keys(this.contract.stats) as StatKey<C>[]).find(key => this.contract.stats[key].tagId === tag.tagId);
   }
 
-  /** The game marks what the player may carry (`canTx`) and what must stay in the bag (`noDrop`). */
-  private movable(i: Inventory, where: Where): boolean {
-    const { index } = this.store;
-    const meta = index.resource(i.rscId)?.meta ?? index.resource(index.level(i.resourceLevelId)?.resourceId ?? -1)?.meta;
-    return meta?.canTx === 1 && (where === 'place' || meta.noDrop !== 1);
-  }
-
   /** Takes something that lies at the current place into the bag: all of the stack, or `quantity` of it. */
   pickUp(item: Item<C> | string, options: { quantity?: number } = {}): Promise<ActionResult<C>> {
-    return this.move(item, 'place', options.quantity);
+    return this.transfer('pickUp', item, options.quantity);
   }
 
   /** Leaves something from the bag at the current place: all of the stack, or `quantity` of it. */
   drop(item: Item<C> | string, options: { quantity?: number } = {}): Promise<ActionResult<C>> {
-    return this.move(item, 'player', options.quantity);
+    return this.transfer('drop', item, options.quantity);
   }
 
   /** Pick up and drop are transfers, not workflows: the row changes its parent, as in the built-in client. */
-  private async move(item: Item<C> | string, from: 'place' | 'player', wanted: number | undefined): Promise<ActionResult<C>> {
-    if (wanted !== undefined && (!Number.isInteger(wanted) || wanted < 1)) {
+  private async transfer(kind: TransferKind, item: Item<C> | string, quantity: number | undefined): Promise<ActionResult<C>> {
+    if (quantity !== undefined && (!Number.isInteger(quantity) || quantity < 1)) {
       throw new BackendError('precondition', 'quantity must be a whole number of at least 1.');
     }
     await this.ready();
-    const { playerCharInvGuid, locationInvGuid } = this.store;
-    const id = typeof item === 'string' ? item : item.id;
-    const fromGuid = from === 'place' ? locationInvGuid : playerCharInvGuid;
-    const row = this.store.row(id);
-    if (!row || !fromGuid || !locationInvGuid || row.parentInvGuid !== fromGuid || row.inShop || row.inventoryGuid === playerCharInvGuid) {
-      return failed({ code: 'target_missing', message: from === 'place' ? 'That is not here.' : 'You do not carry that.' });
-    }
-    if (!this.movable(row, from)) {
-      const message = from === 'place' ? `${this.nameOf(row)} cannot be picked up.` : `${this.nameOf(row)} cannot be dropped.`;
-      return failed({ code: 'not_movable', message });
-    }
-    const quantity = wanted ?? Math.max(1, row.quantity);
-    if (quantity > row.quantity) return failed({ code: 'quantity_out_of_range', message: `There are only ${row.quantity}.` });
+    const { view, index, playerCharInvGuid } = this.store;
+    const order = { kind, item: typeof item === 'string' ? item : item.id, quantity };
+    const ready = planTransfer(order, view, index, row => this.nameOf(row));
+    if ('code' in ready) return failed(ready);
+    const { row, request } = ready;
     if (this.starting.has(row.inventoryGuid)) return failed({ code: 'in_progress', message: 'Already in progress.' });
 
     const carried = (): number =>
@@ -953,17 +940,7 @@ export class Save<C extends GameContract> {
     const before = carried();
     this.starting.add(row.inventoryGuid);
     try {
-      const answer = await this.backend.startProcess({
-        processGuid: newGuid(),
-        procType: ProcessType.IsTransfer,
-        workflowType: from === 'place' ? WorkflowType.Pickup : WorkflowType.Drop,
-        targetInvGuid: row.inventoryGuid,
-        destParentInvGuid: from === 'place' ? playerCharInvGuid : locationInvGuid,
-        playerInvGuid: playerCharInvGuid ?? NULL_GUID,
-        locationInvGuid,
-        quantity,
-      });
-      const result = await this.accept(answer, quantity);
+      const result = await this.accept(await this.backend.startProcess(request), request.quantity);
       if (result.status === 'failed') return result;
       // The answer names rows on both sides of the move. Report it as the player sees it: what the bag gained or lost.
       const delta = carried() - before;
