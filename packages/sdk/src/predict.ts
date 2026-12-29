@@ -20,6 +20,7 @@ function take(from: Map<Guid, Inventory>, row: Inventory, quantity: number): voi
  * What moved is not worn any more; what is left of a stack still is.
  * In a 3D game it stands at the point of the request, or nowhere in particular, and a stack that stands somewhere takes
  * nothing in. A move to where it is already only changes that. In a 2D game a unique thing keeps its position.
+ * There a new stack can also come back with the position of a used-up one, which only the answer tells.
  */
 export function predictTransfer(at: Snapshot, { row, request }: ReadyTransfer, index: ConfigIndex): Snapshot {
   const { destParentInvGuid: parentInvGuid, processGuid: inventoryGuid, quantity, locX: x = null, locY: y = null, locZ: z, locRot: rot } = request;

@@ -235,8 +235,10 @@ Two codes of a `rollback` to know:
   error that has it as its `code`. An `equip`, `unequip`, `move` or `unplace` is safe to make again: see [Errors](#errors) for all calls.
 
 **When the connection is bad**, a `run`, an `equip`, an `unequip` or anything that moves a thing is sent again after 1, 2, 4, 8 and 16 seconds, also when the save is busy. Nothing
-can happen twice by that. When the last attempt fails too, or the player is signed out, that call throws, and those that wait are `failed` with
-`not_sent`. Those that give a list (`endTurn`, `foeTurn`, `catchUp`) throw `unreachable` instead. `collect`, `endTurn`, `foeTurn`
+can happen twice by that. When the last attempt gets no answer either, the save is read again. If it shows that the call happened, the call
+resolves as usual and what waits goes on. If it does not show that, or cannot be read, or the player is signed out, the call throws, and those
+that wait are `failed` with `not_sent`. All of this takes half a minute, and some minutes when requests hang instead of failing: show
+"Reconnecting" when `save.pending` stays above 0 for more than a few seconds. Those that give a list (`endTurn`, `foeTurn`, `catchUp`) throw `unreachable` instead. `collect`, `endTurn`, `foeTurn`
 and `catchUp` themselves are not sent again.
 
 Also good to know:
@@ -558,7 +560,7 @@ function push(item: Item<typeof contract>, hit: { point: Vector3 }) {         //
 **Something without a `placement` needs a spot.** A reward that the game puts at the place, or a `drop` without `at`, lies there
 without a position, and is lost to the player if the page only draws what has one. Show it in a list with a Pick up button, or give it a spot, for example next
 to the player: `save.move(item, spot)`. Nearly all of these have `canMove`, also what should not be drawn, such as a quest or a token. So
-`canMove` does not mean "draw this": go by the `key`.
+`canMove` does not mean "draw this": go by the `key`. Once it has a spot, only what the game lets the player drag can be moved again.
 
 | Call | What it does |
 |---|---|
