@@ -22,7 +22,7 @@ For AI coding agents. The README has the full example and the table of calls.
   See "Showing results at once" in the README.
 - A reason or error with code `unconfirmed` means nobody knows whether the call happened: its answer was lost, or it could not be sent, also without
   `optimistic`. Show its message and draw `save`, which is read again. Never repeat `run`, `travel`, `pickUp`, `drop`, `put`, `take`, `endTurn` or
-  `foeTurn` automatically: they could happen twice. `equip`, `unequip` and `catchUp` can be repeated, and `collect` while the process is in `save.processes`.
+  `foeTurn` automatically: they could happen twice. `equip`, `unequip`, `move`, `unplace` and `catchUp` can be repeated, and `collect` while the process is in `save.processes`.
 - While `save.processes` is not empty, draw every second. Collect a process with `due && !needsCollect` at once,
   and give the player a button when `due && needsCollect`.
 - To move the player, draw a button for each entry of `save.navs()` and call `save.travel(entry)`. Never make up a
@@ -45,8 +45,16 @@ For AI coding agents. The README has the full example and the table of calls.
 - When `save.slots()` is not empty, draw each slot with what is `worn` (button: `save.unequip(it)`) and what `fits` (button: `save.equip(it)`).
   A full slot is not swapped: `await save.unequip(old)`, then `save.equip(item)`. Never add up bonuses yourself: read `max` in
   `save.player.stats` after the call. The result of an equip has no `changes`. Show `reason.message` for any code, also an unknown one.
+- In a 3D game (`save.is3d`, or `is3d` in the contract) follow "3D" in the README:
+  - Draw from `item.placement`, and never convert by hand: use `toThree` and `fromThree` of `@multibit/sdk/coords`, always with the frame of
+    `save.place`. Find that by `id` at each use: `layout.find(p => p.id === save.place?.id)`, with `layout` from `await save.layout()`.
+  - Always give `save.drop` a spot: `{ at }`. Something at the place without a `placement` needs one: `save.move(item, at)` when it has `canMove`, or show it in a
+    list. `canMove` does not mean that it should be drawn: a quest or a token can have it.
+  - Make no call per frame. Move the mesh while the player drags it, and call `save.move` once at the end.
+  - The game does not know where the player stands, and only `save.travel` takes them to another place. Call it at the door; a spot in the new
+    room can be used after its answer.
 - For a number the page counts down itself, such as air, follow "A countdown of your own" in the README.
 - The SDK sends one call at a time, in order, so a "take all" button can start every `take` at once. `await` a call only when the next one
   needs what it brings, and catch the errors of each. Show all of `changes`: a move can set off a reward.
-- Not available: travel by map, equipping companions, playing stories (you get names and raw documents), sounds, password or social sign-in. Do not fake them; tell the user.
+- Not available: the player's own position in 3D, entering a place without `travel`, travel by map, equipping companions, playing stories (you get names and raw documents), sounds, password or social sign-in. Do not fake them; tell the user.
 - Develop on `http://localhost:5173`. Other addresses are blocked by the API until the server allows them.

@@ -38,7 +38,7 @@ Browsers may call the API from `http://localhost:5173` (Vite's default port). An
 allowed on the server first.
 
 Without a build step, load `dist/multibit.global.js` with a `<script>` tag and use `MultiBit.createClient`.
-[docs/static-site-guide.md](../../docs/static-site-guide.md) walks through that for a game made of plain files.
+[docs/static-site-guide.md](../../docs/static-site-guide.md) walks through that for a game made of plain files. A 3D game copies `dist/coords.js` as well: see [3D](#3d).
 
 ## A small front end
 
@@ -118,8 +118,10 @@ setInterval(() => {
 | `save.navs()` | The ways out of the current place, each with a `name`, where it leads (`to`, `toName`) and a `reason` when the player cannot use it now. |
 | `save.travel(nav)` | Travels with one of them. On arrival the result has `place` and `save` shows the new place. |
 | `save.stories()` | The stories that play on arrival at the current place, in order. |
-| `save.peek(place)` | Another place as last read: `name`, `imageUrl`, `items`. Undefined when it was not read. |
-| `save.pickUp(item)` / `save.drop(item)` | Takes something lying at the place into the bag, or leaves something from the bag there. Items that allow it have `canPickUp` / `canDrop` in `inventory.list`. `{ quantity }` moves part of a stack. |
+| `save.peek(place)` | Another place, as the player left it or as it was read ahead: `name`, `imageUrl`, `items`. Undefined when it was not read. |
+| `save.is3d` / `save.layout()` | Whether the game is in 3D, and where all its places are. See 3D. |
+| `save.pickUp(item)` / `save.drop(item)` | Takes something lying at the place into the bag, or leaves something from the bag there. Items that allow it have `canPickUp` / `canDrop` in `inventory.list`. `{ quantity }` moves part of a stack. In a 3D game `drop` also takes `{ at }`, the spot where it goes. |
+| `save.move(item, at)` / `save.unplace(item)` | 3D games: puts something at the place on another spot there, or takes its position away. Items that allow a `move` have `canMove`. See 3D. |
 | `save.put(item, chest)` / `save.take(item)` | Stores something from the bag in a chest, or takes something out of one. Both take `{ quantity }`. See Chests. |
 | `save.inventory.contents(chest)` | What is in a chest at the place or in the bag. Makes no request. |
 | `save.slots()` | Where the player's character can wear things: `worn`, `count` and what in the bag `fits`. Makes no request. See Equipment. |
@@ -160,8 +162,8 @@ Good to know:
 
 ## Several calls at once
 
-The SDK sends one call at a time and in the order you made them: `run`, `travel`, `pickUp`, `drop`, `put`, `take`, `equip`,
-`unequip`, `collect`, `endTurn`, `foeTurn` and `catchUp`. The next one is sent when the answer to the last one is in `save`. So you need not
+The SDK sends one call at a time and in the order you made them: `run`, `travel`, `pickUp`, `drop`, `put`, `take`, `move`,
+`unplace`, `equip`, `unequip`, `collect`, `endTurn`, `foeTurn` and `catchUp`. The next one is sent when the answer to the last one is in `save`. So you need not
 `await` one call before you make the next, and counts are right however slow an answer is. What to know:
 
 - **A call is checked twice:** when you make it, and again at its turn. One that no longer works by then is `failed` with
@@ -213,7 +215,7 @@ function eachSecond() {
 
 (`scene`, `hud` and `offline` are yours; `Item` is a type of the SDK.)
 
-**What is shown early:** what `pickUp`, `drop`, `put` and `take` move, which slot `equip` and `unequip` leave a thing in, the timer of an action that takes time, and what a
+**What is shown early:** what `pickUp`, `drop`, `put` and `take` move, where `drop`, `move` and `unplace` leave a thing standing, which slot `equip` and `unequip` leave a thing in, the timer of an action that takes time, and what a
 `Craft` action uses up. All of that has `pending: true` until the answer. **What is not:** what an action gives, prices, stats and their limits,
 fights and where a trip leads. They come with the answer, so to use what an action makes, `await` it. Never add your own guess.
 
@@ -229,10 +231,10 @@ Two codes of a `rollback` to know:
 
 - `place_changed`: the player is somewhere else by the turn of the call, so the thing you dropped is back in the bag.
 - `unconfirmed`: an answer was lost, or the server failed while saving a move, and **it is not known whether the call happened**. Show the message and let the player look.
-  Never send a `run`, a `travel` or a move again by yourself: it could happen twice. The promise is `failed` with this code, or throws an
-  error that has it as its `code`. An `equip` or `unequip` is safe to make again: see [Equipment](#equipment), and [Errors](#errors) for the other calls.
+  Never send a `run`, `travel`, `pickUp`, `drop`, `put` or `take` again by yourself: it could happen twice. The promise is `failed` with this code, or throws an
+  error that has it as its `code`. An `equip`, `unequip`, `move` or `unplace` is safe to make again: see [Errors](#errors) for all calls.
 
-**When the connection is bad**, a `run`, a move, an `equip` or an `unequip` is sent again after 1, 2, 4, 8 and 16 seconds, also when the save is busy. Nothing
+**When the connection is bad**, a `run`, an `equip`, an `unequip` or anything that moves a thing is sent again after 1, 2, 4, 8 and 16 seconds, also when the save is busy. Nothing
 can happen twice by that. When the last attempt fails too, or the player is signed out, that call throws, and those that wait are `failed` with
 `not_sent`. Those that give a list (`endTurn`, `foeTurn`, `catchUp`) throw `unreachable` instead. `collect`, `endTurn`, `foeTurn`
 and `catchUp` themselves are not sent again.
@@ -241,8 +243,8 @@ Also good to know:
 
 - **Ids.** A new stack has an id of its own until the server gives it one. The old id keeps working in every call for as long as
   the save is open. `renamed` tells `change` which id took its place; that can be a stack that was there already.
-- **Promises** still resolve with the server's result. You may forget those of `run`, `travel`, the four moves, `equip` and `unequip`: a failure is told
-  by `rollback`. Only a mistake in the call itself, such as an unknown action, is reported as unhandled. Catch the errors of the others.
+- **Promises** still resolve with the server's result. You may forget those of `run`, `travel`, `equip`, `unequip` and the calls that move a thing: a failure is told
+  by `rollback`. Only a mistake in the call itself, such as an unknown action or a spot without a number, is reported as unhandled. Catch the errors of the others.
 - **Timers** run from the call. The start the server gives replaces that, so a timer can jump back a little. `collect` on one that is
   still `pending` waits for its start, and is `failed` with `target_missing` when that was refused.
 - The same action on the same thing is still refused with `in_progress` while the first one waits. Different actions on one thing are not.
@@ -344,7 +346,7 @@ async function swap(on: Item<typeof contract>, off: Item<typeof contract>) {
 With [`optimistic`](#showing-results-at-once), an `equip` or `unequip` that waited can have a `rollback` with `already_equipped` or `not_equipped`,
 when another tab did the same first. The thing is where the player wanted it then, so there is no need to show an error.
 
-**When the answer was lost** (`unconfirmed`), `equip` and `unequip` are safe to make again, unlike a `run` or a move: they say how it
+**When the answer was lost** (`unconfirmed`), `equip` and `unequip` are safe to make again, unlike a `run` or a `pickUp`: they say how it
 should be. `already_equipped` or `not_equipped` then means that it had happened. In rare cases a request that was held up in the network
 arrives late: it undoes a call made after it, and a late `unequip` lowers the stat to the smaller limit. The page shows that when the
 save is next read.
@@ -478,7 +480,8 @@ that map; the first map is ready from the start.
   drawn in the editor (`from: 'scene'`). No stories, and nothing that belongs to this save.
 - **A place the game picks at random**: nothing, until the player has been there.
 
-`peek` shows a place as it was when last read. Arriving always reads what stands there again.
+`peek` shows a visited place as the player left it, another one as it was when read ahead, and the current one as `save` shows it. Arriving
+always reads what stands there again.
 
 **Stories.** `save.stories()` lists what plays on arrival: `name`, `once` (first visit only), `loops`, `seen`, and `doc`, the
 story as the editor saved it. This version has no player for `doc`. It also does not record that a `once` story was
@@ -493,6 +496,79 @@ MULTIBIT_TOKEN=... npx --no-install multibit contract <gameId> --out src/multibi
 
 A page that uses this SDK keeps its guest's token in `localStorage`, under `multibit:<API root>:<gameId>:token`. Treat it
 like a password: it is that player's session. The generator only reads with it, and never prints or saves it.
+
+## 3D
+
+In a 3D game (`save.is3d`) places and what stands in them are in metres, with a height. MultiBit's z points up; Three.js has y up. Never
+convert by hand: `@multibit/sdk/coords` does it, in both directions. It is a file of its own that needs neither Three.js nor the rest of
+the SDK.
+
+```ts
+import { fromThree, toThree } from '@multibit/sdk/coords';
+
+const layout = await save.layout();                        // every place, with where it is; one read for as long as the save is open
+const here = () => layout.find(p => p.id === save.place?.id)!;   // look it up at each use: a trip changes it
+
+function draw() {                                          // at the start, on 'change', and after an arrival
+  for (const item of save.inventory.list('place')) {
+    if (!item.placement) continue;                         // it lies here, but nowhere in particular: see below
+    const { x, y, z, rotationY } = toThree(item.placement, here());
+    const mesh = meshOf(item);
+    mesh.position.set(x, y, z);
+    mesh.rotation.y = rotationY;
+    mesh.scale.setScalar(item.placement.scale);
+  }
+}
+
+function putDown(item: Item<typeof contract>, hit: { point: Vector3 }) {      // from the bag
+  void save.drop(item, { at: fromThree({ ...hit.point, rotationY: player.rotation.y }, here()) });
+}
+function push(item: Item<typeof contract>, hit: { point: Vector3 }) {         // it stands here already, and keeps its turn
+  if (item.canMove) void save.move(item, fromThree(hit.point, here()));
+}
+```
+
+(`meshOf` and `player` are yours; `Item` is a type of the SDK, `Vector3` one of Three.js. `void` is for a page with
+[`optimistic`](#showing-results-at-once), which a 3D game will want; without it, `await` the call and catch its error.)
+
+- **Always convert with the place that `save.place` is**, found by its `id`. A spot in `drop` and `move` is relative to that place, as
+  `placement` is. The frame of a room that the player only sees, or has walked into without a `travel`, puts the thing metres
+  away. Do not look a place up by `key`: two places can be the same location, and one that is newer than the contract has no key.
+- **Units.** `yaw` is always degrees, and positive turns +x toward +y. `rotationY` is always radians, for `rotation.y`. A camera's
+  `rotation.y` is where it looks only with `camera.rotation.order = 'YXZ'`. `placement.mirror` is a negative `scale.x`.
+- **A group for each place** works too: put it at `toThree({ x: 0, y: 0 }, place)` with its `rotationY`, and add things to it with
+  `toThree(item.placement)`, without a place.
+- **`layout`** gives `origin`, `yaw` and, when the designer set one, `size` of each place. The box of a room is
+  `new BoxGeometry(size.x, size.z, size.y)`, with its middle `size.z / 2` above the origin. When all your places are at 0, 0, 0, the
+  designer has not set them. `layout()` throws a `BackendError` when it cannot be read, and the next call tries again.
+- **Other rooms** come from `save.peek(key)`, whose `items` have a `placement` too: convert those with the frame of *their* place. Draw them
+  after `await save.whenPrefetched()` (with `places: 'neighbors'`) and again after each arrival: `change` is not told when reading ahead ends.
+
+**Something without a `placement` needs a spot.** A reward that the game puts at the place, or a `drop` without `at`, lies there
+without a position, and is lost to the player if the page only draws what has one. Show it in a list with a Pick up button, or give it a spot, for example next
+to the player: `save.move(item, spot)`. Nearly all of these have `canMove`, also what should not be drawn, such as a quest or a token. So
+`canMove` does not mean "draw this": go by the `key`.
+
+| Call | What it does |
+|---|---|
+| `drop(item, { quantity, at })` | From the bag to the spot. It is always a thing of its own there: three drops of one stack are three things. Without a `yaw` it is not turned. Without `at` it has no position, and joins others like it that have none. |
+| `move(item, at)` | To another spot at the same place, all of the stack. Without a `yaw` it keeps its turn. For what has `canMove`; else `not_movable`. |
+| `unplace(item)` | Takes the position away. It stays at the place. |
+
+- A spot needs `x` and `y`; `z` is 0 when left out. The SDK rounds it to millimetres, and a turn under half a degree is none. The game does not check how
+  far away a spot is, or whether something is in the way: that is up to your page.
+- To move something the player may pick up but not push, `pickUp` it and `drop` it with `at`.
+- The result of `move` and `unplace` has no `changes`: read the new `placement` from `save`.
+- **A `drop` is not safe to make again** after a lost answer (`unconfirmed`): two things could lie there. `move` and `unplace` are, as they say how it
+  should be. In rare cases one that was held up in the network arrives late and undoes a later one; the page shows that when the save is next read.
+- Keep meshes by `id`, and remove those that are not listed any more. The id of something that is gone can come back for another thing.
+- Make no call per frame: move the mesh while the player drags it, and call `move` once when it is let go.
+- In a 2D game `move`, `unplace` and a `drop` with `at` throw `precondition`, and `layout()` is empty. `placement` is there as well, in pixels of the
+  scene, with `z` 0.
+
+**Not there yet:** where the player stands is not in the save, so keep that yourself and start at the place's origin after a reload. And only `travel` takes the
+player to another place: one who just walks through a door on your screen is still in the old one for the game, and things are dropped there. Make
+the `travel` call at the door, and wait for its answer before you convert a spot in the new room. A `drop` made during a trip is `place_changed`.
 
 ## Errors
 
@@ -510,12 +586,12 @@ A refusal (not enough gold, on cooldown, server says no) is a normal result: `st
 | `precondition` | A mistake in the calling code: unknown action, bad quantity, a save that is no longer open. |
 
 **When the error has the `code` `unconfirmed`, it is not known whether the call happened:** its answer was lost
-(`unreachable`, `server`, `invalid-response`; also when it could not be sent at all, which the SDK cannot tell apart), or the server failed while saving a move or a change of slot. The save has been read again, or is before
+(`unreachable`, `server`, `invalid-response`; also when it could not be sent at all, which the SDK cannot tell apart), or the server failed while it moved a thing or changed a slot. The save has been read again, or is before
 its next use, so draw and look there first.
 
 - **These could happen twice, so do not make them again by yourself:** `run`, `travel`, `pickUp`, `drop`, `put`, `take`, `endTurn` and
-  `foeTurn`. A `run` could be paid twice, and a `pickUp` of 2 could move 4.
-- **These are safe to make again:** `equip`, `unequip`, `catchUp`, and `collect` for as long as the process is in `save.processes`. So go on
+  `foeTurn`. A `run` could be paid twice, a `pickUp` of 2 could move 4, and a `drop` could leave two things at the spot.
+- **These are safe to make again:** `equip`, `unequip`, `move`, `unplace`, `catchUp`, and `collect` for as long as the process is in `save.processes`. So go on
   collecting what is due.
 
 An `unreachable`, `server` or `invalid-response` without that code comes from signing in or opening a save, or from reading the save before
@@ -523,7 +599,8 @@ a call was sent. That can be tried again.
 
 ## Not in this version
 
-Travel by clicking a map, dressing other characters than the player's, playing stories and dialogs (you get their documents), sounds, sign-in with a
+In 3D games: the player's own position, and walking into a place without a `travel` call (see [3D](#3d)). In all games:
+travel by clicking a map, dressing other characters than the player's, playing stories and dialogs (you get their documents), sounds, sign-in with a
 password or a social account, merging a guest's saves into an existing account, and live updates from the server.
 
 `@multibit/sdk/rules` exports the pure rule functions behind `run` and `available`, for tools and tests.

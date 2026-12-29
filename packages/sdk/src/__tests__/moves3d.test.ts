@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createClient } from '../client';
 import { generateContract } from '../contract/generate';
 import type { GameContract } from '../contract/types';
+import { fromThree, toThree } from '../coords';
 import { BackendError } from '../errors';
 import type { ActionResult, Item, Rollback, Save, Spot } from '../index';
 import { L579, LOC, PLAYER } from '../rules/__tests__/helpers';
@@ -469,6 +470,59 @@ describe('shown before the answer', () => {
     expect([sent().length, new Set(sent().map(b => JSON.stringify(b))).size, world.moves.length]).toEqual([3, 1, 1]);
     expect(here()).toEqual({ 'server-1': at(1, 1, 0, { yaw: 90 }) });
   });
+});
+
+/** The code of the README, section "3D", with the least of Three.js that it needs. */
+it('the recipe of the README: what is dropped where the player looks is drawn there', async () => {
+  class Vector3 {
+    constructor(public x = 0, public y = 0, public z = 0) {}
+    set(x: number, y: number, z: number): void {
+      Object.assign(this, { x, y, z });
+    }
+    setScalar(n: number): void {
+      this.set(n, n, n);
+    }
+  }
+  const newMesh = () => ({ position: new Vector3(), rotation: { y: 0 }, scale: new Vector3() });
+  const meshes = new Map<string, ReturnType<typeof newMesh>>();
+  const meshOf = (item: Item<typeof contract>) => meshes.get(item.id) ?? meshes.set(item.id, newMesh()).get(item.id)!;
+  const player = { rotation: { y: Math.PI / 2 } };
+  const { save } = await open([axe(inBag), stone('stone', 1, { x: 1, y: 1, rot: 30 })], { optimistic: true });
+
+  const layout = await save.layout();
+  const here = () => layout.find(p => p.id === save.place?.id)!;
+  function draw() {
+    for (const item of save.inventory.list('place')) {
+      if (!item.placement) continue;
+      const { x, y, z, rotationY } = toThree(item.placement, here());
+      const mesh = meshOf(item);
+      mesh.position.set(x, y, z);
+      mesh.rotation.y = rotationY;
+      mesh.scale.setScalar(item.placement.scale);
+    }
+  }
+  function putDown(item: Item<typeof contract>, hit: { point: Vector3 }) {
+    void save.drop(item, { at: fromThree({ ...hit.point, rotationY: player.rotation.y }, here()) });
+  }
+  function push(item: Item<typeof contract>, hit: { point: Vector3 }) {
+    if (item.canMove) void save.move(item, fromThree(hit.point, here()));
+  }
+
+  const find = (id: string) => [...save.inventory.list(), ...save.inventory.list('place')].find(i => i.id === id)!;
+  push(find('stone'), { point: new Vector3(3, 0.5, -2) });
+  draw();
+  expect(find('stone').placement).toEqual(at(3, -2, 0.5, { yaw: 30 }));
+  expect(meshes.get('stone')!.position).toEqual(new Vector3(3, 0.5, -2));
+  await save.travel('toOverlook.travel');
+  putDown(find('axe'), { point: new Vector3(10, 2, 21) }); // the test value of the contract
+  draw();
+  expect(find('axe').placement).toEqual(at(1, 0, 2, { yaw: 180 }));
+  const mesh = meshes.get('axe')!;
+  expect([mesh.position.x, mesh.position.y, mesh.position.z]).toEqual([10, 2, 21].map(n => expect.closeTo(n, 9)));
+  expect(mesh.scale.x).toBe(1);
+  expect(Math.cos(mesh.rotation.y - player.rotation.y)).toBeCloseTo(1, 9);
+  while (save.pending > 0) await new Promise(resolve => setTimeout(resolve, 0));
+  expect(find('axe')).toMatchObject({ placement: at(1, 0, 2, { yaw: 180 }) });
 });
 
 describe.each([false, true])('whatever gets lost, things stand where the server has them (optimistic: %s)', optimistic => {
