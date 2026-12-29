@@ -15,7 +15,7 @@ import { capableGear, clampQuantity, requiredCapability } from './rules/eligibil
 import { buyList, sellList } from './rules/lists';
 import { completionRequest, effectiveTotals, processProgress, requiresUnpack, workflowOf } from './rules/process-timing';
 import { requirementLines } from './rules/requirement-message';
-import { effectiveTags, missingRequirements } from './rules/requirements';
+import { effectiveTags, missingRequirements, specParentInvGuid } from './rules/requirements';
 import { isLive } from './rules/view';
 import { buildStartRequest } from './start-request';
 import { SaveStore, collectChanges, looksSame, placeAfter, type Snapshot } from './state/store';
@@ -255,6 +255,7 @@ const MAX_REPEATS = 5;
 /** How many calls may wait with `optimistic`, where nothing else slows the player down. */
 const MAX_WAITING = 50;
 
+const PLACE_CHANGED: Reason = { code: 'place_changed', message: 'You are somewhere else now.' };
 const UNCONFIRMED: Reason = { code: 'unconfirmed', message: 'The connection was lost, so it is not known whether this happened.' };
 /** Reasons that tell how a call ended, also when it was a repeat that got the answer. */
 const SETTLED: readonly unknown[] = ['nothing_done', 'cancelled'];
@@ -505,7 +506,7 @@ export class Save<C extends GameContract> {
       const guid = newGuid();
       const now = this.backend.clock.now();
       return this.submit(
-        at => this.planRun(workflow, this.real(target), quantity, at, guid, now),
+        this.fromHere(at => this.planRun(workflow, this.real(target), quantity, at, guid, now), here === undefined && this.isForPlace(workflow)),
         // Ahead of the answers the moves check themselves against each other, so only the same action is refused.
         () => (this.optimistic ? `${workflow.workflowGuid} ${this.real(here)}` : (here ?? workflow.workflowGuid)),
         ['run', action],
@@ -608,6 +609,27 @@ export class Save<C extends GameContract> {
   /** The id the server knows a thing by. */
   private real<T extends Guid | undefined>(id: T): T {
     return (this.ids.get(id ?? '') as T) ?? id;
+  }
+
+  /**
+   * With `isForPlace`, refuses the call when the player is somewhere else by its turn. When what is shown is known to be
+   * out of date, it takes the place it has then.
+   */
+  private fromHere(plan: Checked<C>['plan'], isForPlace: boolean): Checked<C>['plan'] {
+    const { locationInvGuid } = this.store.shown;
+    return !isForPlace || this.stale ? plan : at => (at.locationInvGuid === locationInvGuid ? plan(at) : PLACE_CHANGED);
+  }
+
+  /**
+   * Whether it matters where an action without a target starts. The server uses the place of the request for what is built,
+   * and for each input and output that is `at: 'place'`. What is learned goes with the player.
+   */
+  private isForPlace({ workflowType, specs }: WorkflowDef): boolean {
+    const { index, shown } = this.store;
+    return (
+      workflowType === WorkflowType.Build ||
+      specs.some(s => s.resourceLevelId !== undefined && specParentInvGuid(s, index, shown) === shown.locationInvGuid)
+    );
   }
 
   /**
@@ -1242,7 +1264,7 @@ export class Save<C extends GameContract> {
       assertQuantity(quantity ?? 1);
       const guid = newGuid();
       return this.submit(
-        at => this.planMove({ ...order, item: this.real(item), chest: this.real(chest) }, at, guid),
+        this.fromHere(at => this.planMove({ ...order, item: this.real(item), chest: this.real(chest) }, at, guid), kind === 'drop'),
         () => (this.optimistic ? undefined : item),
         [kind, item],
       );

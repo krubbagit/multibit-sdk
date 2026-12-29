@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSaves } from '../client';
 import { generateContract } from '../contract/generate';
 import type { GameContract } from '../contract/types';
-import { EntityStatus, ProcessType, ResourceType, WorkflowType } from '../domain';
+import { EntityStatus, ProcessType, ResourceType, SpecType, WhichInventory, WorkflowType } from '../domain';
 import type { GameConfig, Inventory, InventoryChange, Process, ResourceDef, StartProcessRequest } from '../domain';
 import { BackendError, type BackendErrorKind } from '../errors';
 import { L579, LOC, PLAYER, inv, proc, start579 } from '../rules/__tests__/helpers';
@@ -497,6 +497,70 @@ describe('optimistic: what goes wrong', () => {
     await settle();
     expect(states.slice(-1)).toEqual([['overlook', [], 1]]);
     expect([sent.length, codes()]).toEqual([1, [['pickUp', 'axe', 'target_missing']]]);
+  });
+});
+
+describe.each([true, false])('what is meant for the place the player was at (optimistic: %s)', optimistic => {
+  const there = inv({ inventoryGuid: 'overlook-guid', resourceLevelId: 30748, rscType: ResourceType.Location });
+  const stone = (parentInvGuid: string): Inventory => inv({ inventoryGuid: `stone-${parentInvGuid}`, resourceLevelId: L579.stone, parentInvGuid });
+  const making = (workflowType: WorkflowType, atPlace: boolean) => (config: GameConfig): void => {
+    const input = { workflowSpecId: 1, specType: SpecType.InputResource, resourceLevelId: L579.stone, quantity: 1, isConsumed: false, whichInv: WhichInventory.Location, chance: 100 };
+    Object.assign(findWorkflow(config, L579.sawmill, WorkflowType.Build), { workflowType, specs: atPlace ? [input] : [] });
+  };
+  /** On the way to a place that has a stone too. The trip is sent and not answered. */
+  const leaving = async (config?: (c: GameConfig) => void) => {
+    const w = await open([axe(PLAYER)], { config, optimistic });
+    const trip = w.save.travel('toOverlook.travel');
+    const arrive = async (): Promise<void> => {
+      w.backend.handlers.inventoryForLocation = async () => [stone('overlook-guid')];
+      w.sent[0].answer({ changes: [{ ...there, qtyChg: 1 }, { ...w.rows.get(PLAYER)!, parentInvGuid: 'overlook-guid' }] });
+      expect((await trip).place?.key).toBe('overlook');
+    };
+    return { ...w, arrive };
+  };
+
+  it('a drop is refused after an arrival, and the thing is back in the bag', async () => {
+    const { save, sent, arrive, codes } = await leaving();
+    const drop = save.drop('axe');
+    expect(where(save, 'axe')).toEqual({ ...nowhere, ...(optimistic ? { floor: ['axe:1?'] } : { bag: ['axe:1'] }) });
+    await arrive();
+    expect(await code(drop)).toBe('place_changed');
+    expect([sent.length, where(save, 'axe')]).toEqual([1, { ...nowhere, bag: ['axe:1'] }]);
+    expect(codes()).toEqual(optimistic ? [['drop', 'axe', 'place_changed']] : []);
+  });
+
+  it.each<[string, WorkflowType, boolean, string | undefined]>([
+    ['a build', WorkflowType.Build, false, 'place_changed'],
+    ['something to learn with a thing that lies there', WorkflowType.Learn, true, 'place_changed'],
+    ['research with a thing that lies there', WorkflowType.Research, true, 'place_changed'],
+    ['something to learn that needs nothing there', WorkflowType.Learn, false, undefined],
+  ])('%s', async (_, type, atPlace, reason) => {
+    const { save, sent, arrive } = await leaving(making(type, atPlace));
+    const run = save.run('sawmill.build');
+    await arrive();
+    await settle();
+    expect(sent).toHaveLength(reason ? 1 : 2);
+    sent[1]?.ok();
+    expect(await code(run)).toBe(reason);
+  });
+
+  it('a call made while the save has to be read again takes the place it finds then', async () => {
+    const { save, sent, rows, backend } = await open([axe(PLAYER)], { optimistic });
+    const load = backend.handlers.loadGame;
+    backend.handlers.loadGame = async () => {
+      throw no('unreachable');
+    };
+    const refused = save.run('wood.buy');
+    sent[0].fail(no('rejected'));
+    await refused;
+    backend.handlers.loadGame = load;
+    rows.set('overlook-guid', there); // another tab went there
+    rows.set(PLAYER, { ...rows.get(PLAYER)!, parentInvGuid: 'overlook-guid' });
+    const drop = save.drop('axe');
+    await settle();
+    expect(sent[1].req).toMatchObject({ targetInvGuid: 'axe', destParentInvGuid: 'overlook-guid' });
+    sent[1].ok();
+    expect((await drop).status).toBe('awarded');
   });
 });
 
