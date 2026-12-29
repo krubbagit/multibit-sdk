@@ -4,7 +4,7 @@ import { jsonResponse } from '../testing/fake-fetch';
 
 // In a variable, so that the type checker does not follow it into plain JavaScript.
 const file = '../../../../examples/slice3d/tools.mjs';
-const { countRequests, isSame, missingPieces, quietTime, readOptions, savedSoFar, withoutSecrets } = await import(file);
+const { countRequests, createStorage, isSame, missingPieces, quietTime, readOptions, savedSoFar, withoutSecrets } = await import(file);
 
 const API = 'https://localhost:7182/api';
 const GUID = '6f6b8f3e-0000-4000-8000-000000000001';
@@ -46,6 +46,12 @@ describe('the slice example', () => {
       }
     }
     expect(without(c => (c.actions['breach.sealBreach'].inputs[0].at = 'place'))).toContain('from the bag');
+    for (const change of [{ duration: 5 }, { needsCollect: true }]) {
+      expect(without(c => Object.assign(c.actions['foamMixer.mixFoam'], change))).toBe('foamMixer.mixFoam: is done at once, with nothing to collect');
+    }
+    for (const change of [{ level: 2 }, { chance: 50 }, { kind: 'weighted' }]) {
+      expect(without(c => Object.assign(c.actions['breach.sealBreach'].outputs[0], change))).toBe('breach.sealBreach: gives 1 Breach Sealed');
+    }
     expect(missingPieces({ ...contract(), places: {}, slots: {} })).toHaveLength(4);
   });
 
@@ -61,10 +67,10 @@ describe('the slice example', () => {
     expect(await answer.json()).toEqual({ data: { positionSaved: true, secret: 'x' } }); // the SDK can still read it
   });
 
-  it.each([[{ kind: 'GET GameState' }, 0, 1], [{ kind: 'PUT GameState/position' }, 1, 0]])('quiet time with %o in one of 720 frames', async (request, saves, problems) => {
+  it.each([['GET GameState', 1, 0, 1], ['PUT GameState/position', 3, 3, 0], ['PUT GameState/position', 4, 4, 1]])('quiet time of 720 frames with %s, %i times', async (kind, times, saves, problems) => {
     const log: unknown[] = [];
     let n = 0;
-    const quiet = await quietTime({ seconds: 12, log, mostSaves: 3, frame: () => ++n === 400 && log.push(request), wait: async () => undefined });
+    const quiet = await quietTime({ seconds: 12, log, mostSaves: 3, frame: () => ++n % (720 / times) === 0 && log.push({ kind }), wait: async () => undefined });
     expect([n, quiet.frames, quiet.saves, quiet.problems.length]).toEqual([720, 720, saves, problems]);
   });
 
@@ -87,7 +93,24 @@ describe('the slice example', () => {
     expect(readOptions(all)).toEqual({ api: API, game: 5, contract: 'c.json' });
     for (const i of [0, 2, 4]) expect(() => readOptions(all.filter((_, n) => n !== i && n !== i + 1))).toThrow(`Missing: ${all[i]}`);
     expect(() => readOptions(['--token', 'abc'])).toThrow(/^(?![^]*abc)/);
+    for (const api of ['localhost:7182/api', 'ftp://localhost/api', 'https://me:abc@localhost/api']) {
+      expect(() => readOptions(['--api', api, ...all.slice(2)])).toThrow(/^--api must be an address (?!.*abc)/);
+    }
     expect([isSame({ x: 1.0004 }, { x: 1 }), isSame({ x: 1.001 }, { x: 1 }), isSame({ x: 1, y: 2 }, { x: 1 }), isSame([], {}), isSame(null, 0)]).toEqual([true, false, false, false, false]);
     expect(withoutSecrets(`a eyJh.eyJi.c-d ${GUID} me@example.com my-login`, ['my-login'])).toBe('a [hidden] [id] [address] [hidden]');
+  });
+
+  it('keeps what is stored as a secret, and a copy of the storage goes its own way', () => {
+    const secrets = new Set<string>();
+    const first = createStorage(secrets);
+    first.setItem('login', 'one');
+    const second = first.copy();
+    expect(second.getItem('login')).toBe('one');
+    second.setItem('login', 'two');
+    first.setItem('more', 'three');
+    expect([first.getItem('login'), second.getItem('login'), second.getItem('more')]).toEqual(['one', 'two', null]);
+    second.removeItem('login');
+    expect([first.getItem('login'), second.getItem('login')]).toEqual(['one', null]);
+    expect([...secrets]).toEqual(['one', 'two', 'three']);
   });
 });

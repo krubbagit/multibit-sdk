@@ -10,13 +10,14 @@
 // NODE_EXTRA_CA_CERTS to that certificate.
 //
 // The game has to be a 3D game that guests can play, set to Direct Link or higher, with this content. Names matter: the keys of the
-// contract are made from them. Metres, z up; positions are relative to their place.
+// contract are made from them. Metres, z up; positions are relative to their place. All three places are on one map.
 //
 //   Places        Ship         at 0, 0, 0    size 8 x 6 x 3     the player starts here, with an empty bag
 //                 Outside      at 14, 0, 0   size 20 x 20 x 10
 //                 Cargo Bay    at 28, 0, 0   size 6 x 8 x 4     turned by 90 degrees
 //   Connections   Ship and Outside, Outside and Cargo Bay. None between Ship and Cargo Bay.
-//   Character     the stat Air, 90 of 90, and one slot named Tank
+//   Character     the stat Air, 90 of 90, and one slot named Tank. Room in the bag for 6 units: 4 Scrap, the Power Cell and the Air Tank
+//                 are in it at once. The tokens take no room.
 //   In the Ship   1 Power Cell at 1.25, -0.5, 0.9, turned by 30 degrees; a stack of 3 Scrap at -2, 1.5, 0
 //   Outside       1 Spray Foam at -3.5, 2.25, 0
 //   In the Bay    Crate at 1.5, -2, 0; Foam Mixer at -2, 2, 0, turned by 90 degrees; Breach at 2.75, 0.5, 1.4; Air Valve at -2.75, 0, 1.2;
@@ -318,6 +319,7 @@ const STEPS = [
     return '1 Scrap lies there without a placement, which is not 0, 0';
   }],
 
+  // The SDK refuses this by its own check; the engine is not asked, so this is no proof of the engine's rule.
   ['Too early', 'nothing', async (check, { save }) => {
     const result = await save.run('airValve.pressurize');
     check.same('Pressurize', [result.status, result.reason?.code], ['failed', 'missing_requirement']);
