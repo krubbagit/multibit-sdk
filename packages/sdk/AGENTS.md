@@ -20,9 +20,9 @@ For AI coding agents. The README has the full example and the table of calls.
 - With `optimistic`: draw from `save` in `save.on('change', ...)`, and show `reason.message` in `save.on('rollback', ...)`. Keep scene objects by item id
   and move them over with `renamed` from the `change` listener. What an action gives is not shown early: `await` it before using it.
   See "Showing results at once" in the README.
-- A reason or error with code `unconfirmed` means nobody knows whether the call happened: its answer was lost, also without `optimistic`. Show its
-  message and draw `save`, which is read again; never repeat the call automatically, it could happen twice. The exceptions are
-  `save.equip` and `save.unequip`: they can be made again.
+- A reason or error with code `unconfirmed` means nobody knows whether the call happened: its answer was lost, or it could not be sent, also without
+  `optimistic`. Show its message and draw `save`, which is read again. Never repeat `run`, `travel`, `pickUp`, `drop`, `put`, `take`, `endTurn` or
+  `foeTurn` automatically: they could happen twice. `equip`, `unequip` and `catchUp` can be repeated, and `collect` while the process is in `save.processes`.
 - While `save.processes` is not empty, draw every second. Collect a process with `due && !needsCollect` at once,
   and give the player a button when `due && needsCollect`.
 - To move the player, draw a button for each entry of `save.navs()` and call `save.travel(entry)`. Never make up a

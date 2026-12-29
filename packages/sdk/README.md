@@ -229,8 +229,8 @@ Two codes of a `rollback` to know:
 
 - `place_changed`: the player is somewhere else by the turn of the call, so the thing you dropped is back in the bag.
 - `unconfirmed`: an answer was lost, or the server failed while saving a move, and **it is not known whether the call happened**. Show the message and let the player look.
-  Never send the call again by yourself: it could happen twice. The promise is `failed` with this code, or throws an error that has it
-  as its `code`. Only `equip` and `unequip` are safe to make again: see [Equipment](#equipment).
+  Never send a `run`, a `travel` or a move again by yourself: it could happen twice. The promise is `failed` with this code, or throws an
+  error that has it as its `code`. An `equip` or `unequip` is safe to make again: see [Equipment](#equipment), and [Errors](#errors) for the other calls.
 
 **When the connection is bad**, a `run`, a move, an `equip` or an `unequip` is sent again after 1, 2, 4, 8 and 16 seconds, also when the save is busy. Nothing
 can happen twice by that. When the last attempt fails too, or the player is signed out, that call throws, and those that wait are `failed` with
@@ -338,6 +338,9 @@ async function swap(on: Item<typeof contract>, off: Item<typeof contract>) {
 | `target_missing` | It is not in the bag. |
 | `equip_refused` | The server refused it for another reason. Treat a code you do not know like this one: show `reason.message`. |
 
+With [`optimistic`](#showing-results-at-once), an `equip` or `unequip` that waited can have a `rollback` with `already_equipped` or `not_equipped`,
+when another tab did the same first. The thing is where the player wanted it then, so there is no need to show an error.
+
 **When the answer was lost** (`unconfirmed`), `equip` and `unequip` are safe to make again, unlike a `run` or a move: they say how it
 should be. `already_equipped` or `not_equipped` then means that it had happened. In rare cases a request that was held up in the network
 arrives late: it undoes a call made after it, and a late `unequip` lowers the stat to the smaller limit. The page shows that when the
@@ -352,13 +355,13 @@ and take only the limit from `save`:
 let { value: air, max } = save.player!.stats!.air!;       // the page's own number from here on
 
 save.on('change', () => {                                 // after equip, unequip, drop, a sale, a level-up
-  max = save.player!.stats!.air!.max;
+  max = save.player?.stats?.air?.max ?? max;
   air = Math.min(air, max);                               // taking the tank off costs what no longer fits
 });
 
 function breathe(seconds: number) {                       // every frame; makes no request
   air = Math.max(0, air - seconds * leak);
-  drawAir(air / max);
+  drawAir(max > 0 ? air / max : 0);
 }
 
 async function refill() {
@@ -495,10 +498,16 @@ A refusal (not enough gold, on cooldown, server says no) is a normal result: `st
 | `invalid-response` | The answer was not what the SDK expects. |
 | `precondition` | A mistake in the calling code: unknown action, bad quantity, a save that is no longer open. |
 
-**When the error has the `code` `unconfirmed`, it is not known whether the call happened:** it was sent and its answer was lost
-(`unreachable`, `server`, `invalid-response`), or the server failed while saving a move or a change of slot. The save has been read again, or is before
-its next use, so draw and look there first. Do not make the call again by yourself: a `run` could be paid twice, and a
-`pickUp` of 2 could move 4. Only `equip` and `unequip` are safe to make again. One of these three without that code comes from signing in or opening a save, or from reading the save before
+**When the error has the `code` `unconfirmed`, it is not known whether the call happened:** its answer was lost
+(`unreachable`, `server`, `invalid-response`; also when it could not be sent at all, which the SDK cannot tell apart), or the server failed while saving a move or a change of slot. The save has been read again, or is before
+its next use, so draw and look there first.
+
+- **These could happen twice, so do not make them again by yourself:** `run`, `travel`, `pickUp`, `drop`, `put`, `take`, `endTurn` and
+  `foeTurn`. A `run` could be paid twice, and a `pickUp` of 2 could move 4.
+- **These are safe to make again:** `equip`, `unequip`, `catchUp`, and `collect` for as long as the process is in `save.processes`. So go on
+  collecting what is due.
+
+An `unreachable`, `server` or `invalid-response` without that code comes from signing in or opening a save, or from reading the save before
 a call was sent. That can be tried again.
 
 ## Not in this version

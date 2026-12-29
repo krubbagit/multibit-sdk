@@ -105,7 +105,8 @@ Any other address (another port, your own domain) is refused by the browser with
 
 Wrap the three start-up calls in one `try`. On failure, show a short line ("Garage offline: you can still race, nothing
 is earned") and a "Try again" button that runs them again. When a later call throws, show the line too, and draw: with
-`code` `unconfirmed` the call may have happened, so the button must not repeat it. Never fake the numbers
+`code` `unconfirmed` the call may have happened, so the button must not repeat a `run`, a `travel`, a move, `endTurn` or
+`foeTurn`. (`equip`, `unequip`, `collect` and `catchUp` are safe to repeat.) Never fake the numbers
 locally and send them later: the server would not accept them, and should not.
 
 ```js
@@ -134,6 +135,9 @@ async function drain() {
 function bank(action) { queue.push(action); drain(); }
 ```
 
+A ring can be lost this way: the first call of an outage is `unconfirmed` also when it never left the browser, because the SDK cannot
+tell. That is better than paying twice.
+
 `quantity` does not help here. It means "how many of the target": a shop row with 20 in stock takes up to 20, a single
 Factory takes 1. Asking for more is refused with `quantity_out_of_range`.
 
@@ -147,7 +151,7 @@ A refusal is a normal result: `status: 'failed'` and a `reason` with a `code` an
 | `target_missing` | The thing the action runs on is not at this place or in the bag | |
 | `in_progress` | The same action on the same thing is still being sent | "Already in progress." |
 | `not_sent`, `queue_full` | Only with `optimistic`: a call before it did not get through; 50 calls wait already | |
-| `unconfirmed` | An answer was lost, and it is not known whether the call happened. Without `optimistic` it is the `code` of a thrown error. Look at the numbers first; do not send it again by yourself, except an `equip` or `unequip` | "The connection was lost, so it is not known whether this happened." |
+| `unconfirmed` | An answer was lost, or the call could not be sent, and it is not known whether it happened. Without `optimistic` it is the `code` of a thrown error. Look at the numbers first; do not send it again by yourself, except `equip`, `unequip`, `collect` and `catchUp` | "The connection was lost, so it is not known whether this happened." |
 | `slot_full`, `item_does_not_fit`, `no_such_slot`, `already_equipped`, `not_equipped` | Only from `save.equip` and `save.unequip`. A full slot is not swapped: `await save.unequip(old)` first | "That slot is full. Take something off first." |
 | `place_changed` | A `drop` or a build made during a trip: the player is somewhere else by its turn. Nothing is sent | "You are somewhere else now." |
 | `quantity_out_of_range` | `quantity` is more than the target holds | "Only 1 at a time here." |
@@ -155,7 +159,7 @@ A refusal is a normal result: `status: 'failed'` and a `reason` with a `code` an
 | `rejected`, or a code from the server | The server refused the start | the server's words |
 
 A thrown `BackendError` is different: the call itself failed. `kind: 'unreachable'` covers offline, no answer
-within 30 seconds, and a CORS refusal. When its `code` is `unconfirmed` the call was sent and may have happened.
+within 30 seconds, and a CORS refusal. When its `code` is `unconfirmed` the call may have happened.
 
 ## 9. Check it for real
 

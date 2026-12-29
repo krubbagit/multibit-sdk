@@ -76,7 +76,7 @@ function server(extra: Inventory[], optimistic: boolean) {
   ];
   const rows = new Map(start.map(i => [i.inventoryGuid, i]));
   let air = 90;
-  const world = { answers: 'full' as 'full' | 'item only', get air() { return air; }, set air(value: number) { air = value; } };
+  const world = { answers: 'full' as 'full' | 'no stats', get air() { return air; }, set air(value: number) { air = value; } };
   const player = (qtyChg?: number): Inventory => {
     const sources = [...rows.values()]
       .filter(i => i.parentInvGuid === PLAYER && ([L.tankA, L.tankB].includes(i.resourceLevelId) ? i.slotTagId === TANK : i.resourceLevelId === L.charm))
@@ -93,7 +93,7 @@ function server(extra: Inventory[], optimistic: boolean) {
     if (slotTagId && [...rows.values()].some(i => i.parentInvGuid === PLAYER && i.slotTagId === slotTagId)) throw no('rejected', 'slot_full');
     const { slotTagId: _, ...off } = row;
     rows.set(row.inventoryGuid, slotTagId === undefined ? off : { ...row, slotTagId });
-    return [rows.get(row.inventoryGuid)!, ...(world.answers === 'full' ? [player()] : [])];
+    return [rows.get(row.inventoryGuid)!, { ...player(), ...(world.answers === 'no stats' && { tags: [] }) }];
   };
   let made = 0;
   const run = (req: StartProcessRequest): Partial<Process> => {
@@ -511,17 +511,16 @@ describe.each([false, true])('a countdown the page owns (optimistic: %s)', optim
     const { save, sent } = w;
     let { value: air, max } = airOf(save);
     save.on('change', () => {
-      max = airOf(save).max;
+      max = save.player?.stats?.air?.max ?? max;
       air = Math.min(air, max);
     });
     const answered = async <T>(call: Promise<T>): Promise<T> => {
       if (optimistic) sent[sent.length - 1].ok();
-      const result = await call;
-      await settle();
-      return result;
+      return call; // nothing in between: the page goes on as soon as the call has ended
     };
     return {
       ...w,
+      answered,
       gauge: () => [air, max],
       breathe: (seconds: number) => void (air = Math.max(0, air - seconds)),
       equip: (id: string) => answered(save.equip(id)),
@@ -533,6 +532,25 @@ describe.each([false, true])('a countdown the page owns (optimistic: %s)', optim
       },
     };
   };
+
+  it("'change' is told before the caller goes on, so the limit is the new one by then", async () => {
+    const { save, answered } = await dive();
+    const log: string[] = [];
+    save.on('change', () => log.push(`change ${airOf(save).max}`));
+    await answered(save.equip('a').then(() => log.push('caller')));
+    expect(log.slice(-2)).toEqual(['change 150', 'caller']);
+  });
+
+  it('an answer without the stats of the player leaves the limit as it was', async () => {
+    const d = await dive();
+    await d.equip('a');
+    d.world.answers = 'no stats';
+    await d.unequip('a');
+    expect([d.save.player!.stats, d.gauge()]).toEqual([undefined, [90, 150]]);
+    d.world.answers = 'full';
+    await d.equip('b');
+    expect(d.gauge()).toEqual([90, 150]);
+  });
 
   it('a tank raises the limit only; taking it off costs what no longer fits', async () => {
     const d = await dive();
