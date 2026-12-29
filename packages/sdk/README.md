@@ -388,13 +388,19 @@ A refusal (not enough gold, on cooldown, server says no) is a normal result: `st
 
 | `kind` | Meaning |
 |---|---|
-| `unreachable` | No answer, half an answer, or none within 30 seconds. The save is read again before its next use, so trying again is safe, but not when `code` is `unconfirmed` (with `optimistic`, or for a move the server failed to save): then it may have happened. |
+| `unreachable` | No answer, half an answer, or none within 30 seconds. |
 | `auth` | Not signed in. Call `players.guest()`, or ask a player with an email to sign in again. |
 | `rejected` | The server refused something other than an action, such as opening a save. With `optimistic` also a save that stayed busy (`code: 'SaveBusy'`). |
 | `not-found` | No such game or save. |
 | `server` | The server failed. |
 | `invalid-response` | The answer was not what the SDK expects. |
 | `precondition` | A mistake in the calling code: unknown action, bad quantity, a save that is no longer open. |
+
+**When the error has the `code` `unconfirmed`, it is not known whether the call happened:** it was sent and its answer was lost
+(`unreachable`, `server`, `invalid-response`), or the server failed while saving a move. The save has been read again, or is before
+its next use, so draw and look there first. Do not make the call again by yourself: a `run` could be paid twice, and a
+`pickUp` of 2 could move 4. One of these three without that code comes from signing in or opening a save, or from reading the save before
+a call was sent. That can be tried again.
 
 ## Not in this version
 

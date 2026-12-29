@@ -552,9 +552,14 @@ export class Save<C extends GameContract> {
 
   /** Settles everything that finished while nobody was looking. Loading a save does this already. */
   async catchUp(): Promise<ActionResult<C>[]> {
+    return this.settle(e => this.lost(e));
+  }
+
+  /** @internal as `catchUp`; for the opening of a save, which throws the error as it is */
+  settle(failed?: (e: unknown) => Promise<never>): Promise<ActionResult<C>[]> {
     return this.enqueue(async () => {
       const place = this.store.confirmed.locationInvGuid;
-      const processes = await this.backend.catchUp().catch(e => this.lost(e));
+      const processes = await this.backend.catchUp().catch(failed);
       const now = this.backend.clock.now();
       for (const p of processes) this.store.apply(p, now);
       await this.followPlayer(place);
@@ -1032,10 +1037,14 @@ export class Save<C extends GameContract> {
     return this.lost(e);
   }
 
-  /** The server may have acted although its answer never came, so read the truth again. Then throws the error. */
+  /**
+   * For a call that was sent and threw. The server may have acted although its answer never came, so the truth is read
+   * again, and the error says that it is not known: the same call again has another guid, so it could happen twice.
+   */
   private async lost(e: unknown): Promise<never> {
-    if (isLost(e)) await this.readAgain();
-    throw e;
+    if (!isLost(e)) throw e;
+    await this.readAgain();
+    throw unconfirmed(e.kind, e.status);
   }
 
   /** For a call that only the save could tell about, when it could not be read. */
@@ -1385,14 +1394,14 @@ const isUnclear = ({ procType }: StartProcessRequest, e: unknown): boolean =>
   procType === ProcessType.IsTransfer && isRefusal(e) && e.status === 400 && !e.code;
 
 /** The server may have acted although its answer never came. */
-const isLost = (e: unknown): boolean => e instanceof BackendError && ['unreachable', 'server', 'invalid-response'].includes(e.kind);
+const isLost = (e: unknown): e is BackendError => e instanceof BackendError && ['unreachable', 'server', 'invalid-response'].includes(e.kind);
 
 /** Worth another try. */
 const isPassing = (e: unknown): boolean => isLost(e) || (isRefusal(e) && e.code === 'SaveBusy');
 
 const reasonOf = ({ code, kind, message }: BackendError): Reason => ({ code: code ?? kind, message });
 
-const unconfirmed = (kind: BackendErrorKind): BackendError => new BackendError(kind, UNCONFIRMED.message, UNCONFIRMED);
+const unconfirmed = (kind: BackendErrorKind, status?: number): BackendError => new BackendError(kind, UNCONFIRMED.message, { ...UNCONFIRMED, status });
 
 const nothing = { changes: [], stories: [], stats: [], finished: [] };
 

@@ -114,7 +114,7 @@ export function createSaves<C extends GameContract>(
     const save = new Save(backend, contract, rules, state, s => s === current, places, optimistic);
     current = save;
     await save.loadPlace();
-    if (!isNew) await save.catchUp();
+    if (!isNew) await save.settle();
     save.prefetch();
     return save;
   }

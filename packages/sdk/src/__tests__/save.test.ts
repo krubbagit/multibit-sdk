@@ -4,7 +4,7 @@ import { generateContract } from '../contract/generate';
 import type { GameContract } from '../contract/types';
 import { EntityStatus, NULL_GUID, ProcessType, ResourceType, WorkflowType } from '../domain';
 import type { GameConfig, GameState, Inventory, InventoryChange, Process, ResourceDef, WorkflowDef } from '../domain';
-import { BackendError } from '../errors';
+import { BackendError, type BackendErrorKind } from '../errors';
 import { L579, LOC, PLAYER, inv, proc, start579 } from '../rules/__tests__/helpers';
 import { findWorkflow, game579Raw, game579Scenes } from '../testing/config-fixtures';
 import { settle, shownDuring } from '../testing/deferred';
@@ -645,6 +645,74 @@ describe('run', () => {
     w.backend.handlers.loadGame = async () => ({ ...w.state, inventory: paid });
     expect((await rejection(save.run('wood.buy'))).kind).toBe('unreachable');
     expect(save.inventory.count('gold')).toBe(25);
+  });
+
+  describe('a call whose answer was lost says that it may have happened', () => {
+    const lost = (kind: BackendErrorKind) => async (): Promise<never> => {
+      throw new BackendError(kind, 'Lost.', { status: kind === 'server' ? 502 : undefined });
+    };
+    const dream = inv({ resourceLevelId: L579.dream, rscType: ResourceType.Lore, quantity: 2, parentInvGuid: LOC });
+
+    it.each<BackendErrorKind>(['unreachable', 'server', 'invalid-response'])('a start and a move: %s', async kind => {
+      const w = world({ extra: [dream] });
+      const save = await w.saves.new();
+      w.backend.handlers.startProcess = lost(kind);
+      for (const call of [() => save.run('wood.buy'), () => save.pickUp(dream.inventoryGuid)]) {
+        w.backend.calls.length = 0;
+        expect(await rejection(call())).toMatchObject({ kind, code: 'unconfirmed', message: expect.stringContaining('not known whether') });
+        expect(w.backend.calls).toEqual(['startProcess', 'loadGame', 'inventoryForLocation']);
+      }
+    });
+
+    it('collect, endTurn, catchUp and foeTurn', async () => {
+      const timer = proc({ processGuid: 't1', status: EntityStatus.Completed });
+      const foe = inv({ resourceLevelId: L579.frono, rscType: ResourceType.Enemy, parentInvGuid: PLAYER });
+      const w = world({
+        config: c => {
+          c.isTurnBased = true;
+          Object.assign(c.resources.flatMap(r => r.levels).find(l => l.resourceLevelId === L579.frono)!, {
+            workflows: [{ ...findWorkflow(c, L579.sawmill, WorkflowType.Produce), workflowType: WorkflowType.CombatMove }],
+          });
+        },
+        extra: [foe],
+        state: { processes: [timer] },
+      });
+      const save = await w.saves.new();
+      Object.assign(w.backend.handlers, { startProcess: lost('server'), advanceProcess: lost('server'), endTurn: lost('server'), catchUp: lost('server') });
+      const codes = [];
+      for (const call of [() => save.collect('t1'), () => save.endTurn(), () => save.catchUp(), () => save.foeTurn()]) {
+        const { kind, code, status } = await rejection(call());
+        codes.push([kind, code, status]);
+      }
+      expect(codes).toEqual(Array(4).fill(['server', 'unconfirmed', 502]));
+    });
+
+    it('not one that was never sent, because the save could not be read before it, and not that read itself', async () => {
+      const w = world();
+      const save = await w.saves.new();
+      w.backend.handlers.startProcess = w.backend.handlers.loadGame = lost('unreachable');
+      await rejection(save.run('wood.buy'));
+      w.backend.calls.length = 0;
+      const { kind, code, message } = await rejection(save.run('wood.buy'));
+      expect([kind, code, message]).toEqual(['unreachable', undefined, 'Lost.']);
+      expect(w.backend.calls).toEqual(['loadGame']);
+    });
+
+    it('not the opening of a save, also not when settling what finished meanwhile gets no answer', async () => {
+      const w = world();
+      w.backend.handlers.catchUp = lost('unreachable');
+      expect(await rejection(w.saves.load(42))).toMatchObject({ kind: 'unreachable', code: undefined, message: 'Lost.' });
+      w.backend.handlers.loadGame = lost('unreachable');
+      expect((await rejection(w.saves.load(42))).code).toBeUndefined();
+    });
+
+    it('not one the server did not act on: signed out', async () => {
+      const w = world();
+      const save = await w.saves.new();
+      w.backend.handlers.startProcess = lost('auth');
+      const { kind, code } = await rejection(save.run('wood.buy'));
+      expect([kind, code]).toEqual(['auth', undefined]);
+    });
   });
 
   it('when that read fails too, the next call does it', async () => {
