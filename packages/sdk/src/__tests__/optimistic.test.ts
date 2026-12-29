@@ -358,6 +358,37 @@ describe('optimistic: moves', () => {
     expect([save.inventory.count('lumber'), undone]).toEqual([1, []]);
   });
 
+  describe.each([true, false])('what the bag got, optimistic: %s', optimistic => {
+    const take = async (...changes: InventoryChange[]) => {
+      const { save, sent } = await open([axe('crate'), crate], { optimistic });
+      const call = save.take('axe');
+      sent[0].answer({ changes });
+      const { status, changes: got } = await call;
+      return [status, got.map(c => [c.key, c.delta]), where(save, 'axe').crate, save.inventory.count('axe')];
+    };
+    const left = { ...axe('crate'), quantity: 0, qtyChg: -1 };
+    const landed = { ...axe(PLAYER), qtyChg: 1 };
+
+    it('a unique thing is told once', async () => {
+      expect(await take(left, landed)).toEqual(['awarded', [['axe', 1]], [], 1]);
+    });
+
+    it('also when another tab had taken it: the server then counts both sides on one row', async () => {
+      expect(await take({ ...axe(PLAYER), qtyChg: 2 })).toEqual(['awarded', [['axe', 1]], [], 1]);
+    });
+
+    it('a second one that the first set off counts', async () => {
+      expect(await take(left, landed, { ...landed, inventoryGuid: 'reward' })).toEqual(['awarded', [['axe', 2]], [], 2]);
+    });
+
+    it('so does more of a stack than was moved', async () => {
+      const { save, sent } = await open([lumber('floor', LOC, 2), lumber('bag', PLAYER, 3)], { optimistic });
+      const call = save.pickUp('floor');
+      sent[0].answer({ changes: [{ ...lumber('floor', LOC, 0), qtyChg: -2 }, { ...lumber('bag', PLAYER, 9), qtyChg: 6 }] });
+      expect((await call).changes).toMatchObject([{ key: 'lumber', delta: 6 }]);
+    });
+  });
+
   it('counts what is still on its way against the space in the bag and in a chest', async () => {
     const { save, sent } = await open([lumber('bag', PLAYER, 6), crate]);
     void save.put('bag', 'crate', { quantity: 3 });

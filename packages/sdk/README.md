@@ -151,6 +151,9 @@ Good to know:
   `target_missing`, `destination_not_found`, `none_left`, `quantity_out_of_range` or `transfer_failed`. `canPickUp` is about the
   kind of thing, so a full bag, or a chest with something in it, is still refused. Show `reason.message`; a newer server
   can send codes that are not listed here.
+- When the server refuses a move (`none_left`, because another tab took it), the page still shows the old state until the next
+  call; `save.catchUp()` refreshes it at once. With [`optimistic`](#showing-results-at-once) the save has already been read again
+  when you are told, unless that read failed.
 - An input marked `at: 'place'` in the contract must lie at the place; what the player carries does not count.
 
 ## Several calls at once

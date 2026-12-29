@@ -77,6 +77,12 @@ describe('withoutOtherSide', () => {
     }
   });
 
+  it('into the bag: what was there already is told once, and other rows are left alone', () => {
+    // The server names both sides in one row when they are the same, and adds the amounts up.
+    expect(left('crate', PLAYER, at('item', PLAYER, 6))).toEqual([['item', 3]]);
+    expect(left('crate', PLAYER, at('item', 'crate', -3), at('stack', PLAYER, 5))).toEqual([['stack', 5]]);
+  });
+
   it('out of the bag: not the row it went to', () => {
     for (const to of [LOC, 'crate']) {
       expect(left(PLAYER, to, at('item', PLAYER, -3), at('stack', to, 3))).toEqual([['item', -3]]);

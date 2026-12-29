@@ -157,9 +157,14 @@ export function transferRefusal(answer: Pick<Process, 'status' | 'errMsg' | 'err
 /**
  * The rows of an answer that tell what a move did to the bag. The server names the moved thing on both sides, so its other
  * side is left out. A move into the bag can set off workflows, whose rows count wherever they are; other moves set off nothing.
+ * A thing that was in the bag already (another tab moved it) is both sides on one row, with the amounts added up: it
+ * counts as what was asked for. A reward never lands on that row.
  */
 export function withoutOtherSide(rows: readonly InventoryChange[], { row, request }: ReadyTransfer): InventoryChange[] {
-  const { destParentInvGuid: to, playerInvGuid: bag } = request;
+  const { destParentInvGuid: to, playerInvGuid: bag, quantity } = request;
   if (to !== bag) return rows.filter(r => r.parentInvGuid !== to);
-  return rows.filter(r => r.inventoryGuid !== row.inventoryGuid || r.parentInvGuid === bag);
+  return rows.flatMap(r => {
+    if (r.inventoryGuid !== row.inventoryGuid) return r;
+    return r.parentInvGuid === bag ? { ...r, qtyChg: Math.min(r.qtyChg ?? 0, quantity) } : [];
+  });
 }

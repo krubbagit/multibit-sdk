@@ -31,6 +31,7 @@ For AI coding agents. The README has the full example and the table of calls.
 - Without `optimistic`, disable buttons while a call is running. The same action twice at once is refused (`in_progress`), so for a stream of
   events keep a list and send one `save.run` at a time; `quantity` cannot batch them (it is capped by what the target holds).
 - After a `failed` result with code `nothing_done`, call `save.catchUp()` and draw: the page's numbers were stale.
+- The same after a move the server refused (such as `none_left`: another tab took it). With `optimistic` the save has been read again already.
 - Show prices and rewards from the contract's `inputs` and `outputs`, not from numbers typed into the code.
 - A game without a bundler: see `docs/static-site-guide.md` in the repository (one script file, a JSON contract).
 - Read `save.inventory.list('place')` as well as the bag: actions can leave things at the place.
