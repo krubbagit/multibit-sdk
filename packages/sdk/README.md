@@ -285,6 +285,11 @@ puts it and never send it anywhere else.
 `name` and `value`: 90 and `[{ name: 'Air tank', value: 60, ... }]` for a `max` of 150. Both are left out when nothing changes the
 limit. Read `max` again after each call, and never add up the sources yourself. `save.inventory.stat('air')` is the value alone.
 
+`contract.stats` also lists the numbers that only items and foes have, such as the durability of a tool. Those have `itemOnly: true`:
+leave them out when you draw the player's bars from the contract. A contract made with an older version of the SDK has none of them.
+When you make it again, the `stats` of items and foes get more keys, and `result.stats` gets entries for them (such as -1 durability),
+so look at `of` to see whose stat changed. The keys of the player's own stats stay as they were.
+
 ## Fights
 
 1. Start one with an `Attack` action on a foe that stands at the place. Some foes attack by themselves on arrival, so

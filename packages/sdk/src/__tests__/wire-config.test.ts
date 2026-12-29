@@ -107,6 +107,23 @@ describe('defensive parsing', () => {
   });
 });
 
+describe('what equipment needs', () => {
+  it('maps the tags of a component and the slots of a level', () => {
+    const [{ tags, levels }] = mapGameConfig({
+      gameConfigId: 1,
+      resources: [
+        {
+          resourceId: 3,
+          tags: [{ resourceTagId: 1, tagId: 9, value: 1, name: 'Tank', group: 'slot' }],
+          resourceLevels: [{ resourceLevelId: 4, slots: [{ slotId: 1, rscLvlId: 4, tagId: 9, tagName: 'Tank', count: 2 }, { tagId: 10, count: 1 }, { count: 1 }, null] }],
+        },
+      ],
+    }).resources;
+    expect(tags).toEqual([{ resourceTagId: 1, tagId: 9, value: 1, max: 0, name: 'Tank', group: 'slot' }]);
+    expect(levels[0].slots).toStrictEqual([{ tagId: 9, count: 2, name: 'Tank' }, { tagId: 10, count: 1 }]);
+  });
+});
+
 describe('inventory and process additions', () => {
   it('maps status, inShop, slot, group, tags and the full image', () => {
     const inv = mapInventory({

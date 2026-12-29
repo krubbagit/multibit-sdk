@@ -2,6 +2,7 @@
 import { expect, it } from 'vitest';
 import type { Client } from '../../client';
 import { createClient } from '../../client';
+import type { GameContract, SlotKey } from '../types';
 import { contract, type ActionKey } from './game-579.contract';
 
 export async function typeLevel(client: Client<typeof contract>): Promise<void> {
@@ -16,6 +17,25 @@ export async function typeLevel(client: Client<typeof contract>): Promise<void> 
   // @ts-expect-error only a navigation item can be travelled with
   await save.travel('wood.buy');
 }
+
+/** Contracts written before slots, and with some. */
+const { slots: _none, ...older } = contract;
+const newer = { ...contract, slots: { tank: { tagId: 9, name: 'Tank' } } } as const;
+const slotOf = <C extends GameContract>(_contract: C, slot: SlotKey<C>): string => slot;
+
+it('a contract made before slots goes on working, and knows no slot', () => {
+  expect(createClient({ contract: older }).contract).toBe(older);
+  // @ts-expect-error there is no slot to name
+  slotOf(older, 'tank');
+});
+
+it('the name of a slot is checked', () => {
+  expect(slotOf(newer, 'tank')).toBe('tank');
+  // @ts-expect-error a typo does not compile
+  slotOf(newer, 'tnak');
+  // @ts-expect-error this game has none
+  slotOf(contract, 'tank');
+});
 
 it('createClient keeps the literal keys of a generated contract', () => {
   const client = createClient({ contract });

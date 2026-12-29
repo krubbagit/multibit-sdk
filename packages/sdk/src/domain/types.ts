@@ -120,6 +120,15 @@ export interface ResourceLevelDef {
   imgPath?: string;
   workflows: WorkflowDef[];
   tags: ResourceTagDef[];
+  /** What a character gains places for at this level. Those of the levels below it count too. */
+  slots?: SlotDef[];
+}
+
+/** Places to wear something. An item fits when it has the tag. */
+export interface SlotDef {
+  tagId: number;
+  count: number;
+  name?: string;
 }
 
 /** Parsed from the wire `meta` JSON string; bad JSON becomes `undefined` on the resource. */
@@ -138,6 +147,8 @@ export interface ResourceDef {
   meta?: ResourceMeta;
   invSpace?: number;
   imgPath?: string;
+  /** Tags of the component itself, which count at each of its levels. */
+  tags?: ResourceTagDef[];
   levels: ResourceLevelDef[];
 }
 

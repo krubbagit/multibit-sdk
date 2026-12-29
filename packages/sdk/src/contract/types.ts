@@ -95,6 +95,14 @@ export interface ContractPlace {
   readonly navs?: readonly string[];
 }
 
+/** `max` is where the limit starts: a level or an item can change it, see `save.player.stats`. */
+export interface ContractStat {
+  readonly tagId: number;
+  readonly max: number;
+  /** Set when the player's character cannot have it, at any level: only items or foes do, such as the durability of a tool. */
+  readonly itemOnly?: true;
+}
+
 export interface GameContract {
   readonly contractVersion: 1;
   readonly gameId: number;
@@ -102,8 +110,10 @@ export interface GameContract {
   readonly mode: 'realTime' | 'turnBased';
   readonly contractHash: string;
   readonly resources: { readonly [key: string]: ContractResource };
-  /** Numbers on the player's character, such as health. */
-  readonly stats: { readonly [key: string]: { readonly tagId: number; readonly max: number } };
+  /** Numbers on the player's character, such as health, and, marked `itemOnly`, those that only items and foes have. */
+  readonly stats: { readonly [key: string]: ContractStat };
+  /** Where a character can wear things. Absent in a contract made before slots. */
+  readonly slots?: { readonly [key: string]: { readonly tagId: number; readonly name: string } };
   readonly actions: { readonly [key: string]: ContractAction };
   /** By action key. Each is also in `actions`, with its cost and duration. */
   readonly navs: { readonly [key: string]: ContractNav };
@@ -117,3 +127,4 @@ export type NavKey<C extends GameContract> = keyof C['navs'] & string;
 export type PlaceKey<C extends GameContract> = keyof C['places'] & string;
 export type StoryKey<C extends GameContract> = keyof C['stories'] & string;
 export type StatKey<C extends GameContract> = keyof C['stats'] & string;
+export type SlotKey<C extends GameContract> = keyof NonNullable<C['slots']> & string;

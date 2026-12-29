@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { game579Raw, game579Scenes, syntheticRaw } from '../../testing/config-fixtures';
+import { SpecType, WorkflowType } from '../../domain';
 import { destinationNodes, generateContract } from '../generate';
 import { camelKey, uniqueKeys } from '../keys';
 import { renderJson, renderTypeScript } from '../render';
@@ -61,6 +62,96 @@ describe('generateContract', () => {
     raw.resources[0].notes = 'SECRET-NOTE';
     raw.resources[0].imgPrompt = 'SECRET-PROMPT';
     expect(renderJson(generateContract(raw))).not.toContain('SECRET');
+  });
+});
+
+describe('slots and stats', () => {
+  type Row = Record<string, unknown>;
+  const HERO = 1;
+  const SLOT = { group: 'slot' };
+  const level = (resourceLevelId: number, n: number, more: Row = {}): Row => ({ resourceLevelId, level: n, name: `L${n}`, status: 2, ...more });
+  const resource = (resourceId: number, rscType: number, name: string, resourceLevels: Row[], more: Row = {}): Row => ({ resourceId, rscType, name, status: 2, resourceLevels, ...more });
+  const stat = (tagId: number, name: string, max: number, group = 'custom-attribute'): Row => ({ resourceTagId: tagId, tagId, name, group, value: max, max });
+  const game = (resources: Row[], tags: Row[] = []) => ({ gameConfigId: 1, name: 'G', playerRscLvlId: 11, resources, tags });
+  const hero = (levels: Row[], more: Row = {}) => resource(HERO, 7, 'Hero', levels, more);
+  const slot = (tagId: number, tagName: string | undefined, count = 1): Row => ({ slotId: tagId, tagId, tagName, count });
+
+  it('lists the slots of every active level of every active resource, one per tag, by tag', () => {
+    const raw = game([
+      resource(2, 7, 'Other hero', [level(21, 1, { slots: [slot(31, 'Tool')] })]),
+      hero([level(11, 1, { slots: [slot(41, 'Air Tank'), slot(31, 'Tool', 4)] }), level(12, 2, { slots: [slot(32, 'Hat')] })]),
+      resource(3, 7, 'Gone', [level(31, 1, { slots: [slot(33, 'Gone')] })], { status: 3 }),
+      resource(4, 7, 'Half', [level(41, 1), level(42, 2, { slots: [slot(34, 'Draft')], status: 1 })]),
+    ]);
+    const { slots } = generateContract(raw);
+    expect(slots).toEqual({ tool: { tagId: 31, name: 'Tool' }, hat: { tagId: 32, name: 'Hat' }, airTank: { tagId: 41, name: 'Air Tank' } });
+    raw.resources.reverse();
+    expect(Object.keys(generateContract(raw).slots!)).toEqual(['tool', 'hat', 'airTank']);
+  });
+
+  it('gives a second slot of the same name a number, and one without a usable name its tag', () => {
+    const slots = [slot(8, 'Ring'), slot(7, 'ring'), slot(9, '\u68ee'), slot(10, undefined), slot(12, undefined)];
+    expect(generateContract(game([hero([level(11, 1, { slots })])], [{ tagId: 12, name: 'Belt', ...SLOT }])).slots).toEqual({
+      ring: { tagId: 7, name: 'ring' },
+      ring_2: { tagId: 8, name: 'Ring' },
+      slot9: { tagId: 9, name: '\u68ee' },
+      slot10: { tagId: 10, name: 'slot10' },
+      belt: { tagId: 12, name: 'Belt' },
+    });
+  });
+
+  it('a tag of the system is no slot', () => {
+    const raw = game([hero([level(11, 1, { slots: [slot(1, 'Party Member')] })])], [{ tagId: 1, name: 'Party Member', group: 'system' }]);
+    expect(generateContract(raw).slots).toEqual({});
+  });
+
+  it('a stat that only items or foes have is listed after those of the player, and marked', () => {
+    const { stats } = generateContract(game([
+      hero([level(11, 1, { tags: [stat(24, 'Health', 100, 'attribute')] })]),
+      resource(2, 10, 'Foe', [level(21, 1, { tags: [stat(24, 'Health', 15, 'attribute'), stat(20, 'Rage', 5)] })]),
+      resource(3, 3, 'Axe', [level(31, 1), level(32, 2, { tags: [stat(26, 'Sharpness', 7)] })], { tags: [stat(25, 'Durability', 10)] }),
+    ]));
+    expect(Object.entries(stats)).toEqual([
+      ['health', { tagId: 24, max: 100 }],
+      ['rage', { tagId: 20, max: 5, itemOnly: true }],
+      ['durability', { tagId: 25, max: 10, itemOnly: true }],
+      ['sharpness', { tagId: 26, max: 7, itemOnly: true }],
+    ]);
+  });
+
+  it('one the player only has on the component, or from level 2, is not marked, and starts as the player has it', () => {
+    const { stats } = generateContract(game([
+      resource(0, 3, 'Axe', [level(1, 1, { tags: [stat(26, 'Mana', 3)] })]),
+      hero([level(11, 1), level(12, 2, { tags: [stat(26, 'Mana', 50)] }), level(13, 3, { tags: [stat(27, 'Later', 1)], status: 1 })], { tags: [stat(25, 'Air', 90)] }),
+      resource(3, 3, 'Clock', [level(31, 1, { tags: [stat(27, 'Later', 2)] })]),
+    ]));
+    expect(stats).toEqual({ air: { tagId: 25, max: 90 }, mana: { tagId: 26, max: 50 }, later: { tagId: 27, max: 2, itemOnly: true } });
+  });
+
+  it('keeps the keys the player had, also when an item has a stat of the same name and a lower tag', () => {
+    const { stats } = generateContract(game([
+      hero([level(11, 1, { tags: [stat(24, 'Power', 100)] })]),
+      resource(2, 3, 'Axe', [level(21, 1, { tags: [stat(5, 'Power', 3)] })]),
+    ]));
+    expect(stats).toEqual({ power: { tagId: 24, max: 100 }, power_2: { tagId: 5, max: 3, itemOnly: true } });
+  });
+
+  it('lists no other kind of tag, no bonus row, and nothing of what is not active', () => {
+    const bonus = { resourceTagId: 9, affectTagId: 25, name: 'Air', group: 'custom-attribute', value: 60, max: 0 };
+    const tags = [stat(1, 'Sys', 1, 'system'), stat(2, 'Cutting', 1, 'capability'), stat(3, 'Tank', 1, 'slot'), bonus];
+    const { stats } = generateContract(game([
+      hero([level(11, 1)]),
+      resource(2, 3, 'Axe', [level(21, 1, { tags }), level(22, 2, { tags: [stat(6, 'Draft', 1)], status: 1 })]),
+      resource(3, 3, 'Gone', [level(31, 1, { tags: [stat(7, 'Gone', 1)] })], { status: 3 }),
+    ]));
+    expect(stats).toEqual({});
+  });
+
+  it('an action says what it does to a stat that only items have', () => {
+    const wear = { specType: SpecType.ModTargetAttr, tagId: 25, tagOperator: '-', quantity: 1 };
+    const chop = { workflowGuid: 'w', name: 'Chop', workflowType: WorkflowType.Craft, status: 2, workflowSpecs: [wear] };
+    const { actions } = generateContract(game([hero([level(11, 1)]), resource(3, 3, 'Axe', [level(31, 1, { workflows: [chop], tags: [stat(25, 'Durability', 10)] })])]));
+    expect(actions['axe.chop'].effects).toEqual([{ stat: 'durability', change: -1, on: 'target' }]);
   });
 });
 

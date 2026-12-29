@@ -72,7 +72,7 @@ export interface SaveInventory<C extends GameContract> {
   list(where?: Where): Item<C>[];
   /** What is in a chest at the place or in the bag. Makes no request. Empty when it is not such a chest. */
   contents(chest: Item<C> | string): Item<C>[];
-  /** A number on the player's character, such as health. 0 when the character does not have it. */
+  /** A number on the player's character, such as health. 0 when the character does not have it, as with an `itemOnly` one. */
   stat(stat: StatKey<C>): number;
 }
 

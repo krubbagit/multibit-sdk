@@ -6,7 +6,7 @@ export const contract = {
   "gameId": 579,
   "name": "Designer FTUE",
   "mode": "realTime",
-  "contractHash": "sha256:48de0ded4bbe68b951b1317659131967cc3618d6ae604e934b4189738014b081",
+  "contractHash": "sha256:b578cfb2f269b20991d97e9e70a238d1d3bdf0acda37483e959c1b0694556600",
   "resources": {
     "startLocation": {
       "id": 29604,
@@ -158,6 +158,7 @@ export const contract = {
     }
   },
   "stats": {},
+  "slots": {},
   "actions": {
     "toOverlook.travel": {
       "workflowGuid": "1722bdea-15d7-414e-b856-32bc31f97bec",
@@ -354,3 +355,4 @@ export type ResourceKey = keyof typeof contract.resources;
 export type ActionKey = keyof typeof contract.actions;
 export type NavKey = keyof typeof contract.navs;
 export type StatKey = keyof typeof contract.stats;
+export type SlotKey = keyof typeof contract.slots;

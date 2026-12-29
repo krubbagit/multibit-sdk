@@ -140,6 +140,10 @@ function mapLevel(w: Wire, resourceId: number, rscType: ResourceType, resourceUn
       .map(x => mapWorkflow(x, resourceLevelId))
       .filter((x): x is WorkflowDef => x !== undefined),
     tags: mapResourceTags(w.tags),
+    slots: wires(w.slots).flatMap(s => {
+      const tagId = optNum(s.tagId);
+      return tagId === undefined ? [] : [compact({ tagId, count: num(s.count), name: optStr(s.tagName) })];
+    }),
   });
 }
 
@@ -155,6 +159,7 @@ function mapResource(w: Wire): ResourceDef {
     meta: parseResourceMeta(w.meta),
     invSpace: optNum(w.invSpace),
     imgPath: optStr(w.imgPath),
+    tags: w.tags ? mapResourceTags(w.tags) : undefined,
     levels: wires(w.resourceLevels)
       .map(l => mapLevel(l, resourceId, rscType, isUnique))
       .sort((a, b) => a.level - b.level),

@@ -4,7 +4,7 @@
 
 import { createHash } from 'node:crypto';
 import { EntityStatus, ResourceType, SpecType, SysTriggerType, WorkflowType } from '../domain';
-import type { ResourceLevelDef, WorkflowDef, WorkflowSpecDef } from '../domain';
+import type { ResourceDef, ResourceLevelDef, ResourceTagDef, WorkflowDef, WorkflowSpecDef } from '../domain';
 import { buildConfigIndex } from '../rules/config-index';
 import { specParentInvGuid } from '../rules/requirements';
 import { mapGameConfig } from '../wire';
@@ -20,6 +20,7 @@ import type {
   ContractPlace,
   ContractRequirement,
   ContractResource,
+  ContractStat,
   GameContract,
 } from './types';
 
@@ -86,25 +87,54 @@ export function generateContract(raw: unknown, scenes: readonly unknown[] = []):
   const navs: Record<string, ContractNav> = {};
   const places: Record<string, ContractPlace> = {};
   const stories: Record<string, { resourceId: number }> = {};
-  const stats: Record<string, { tagId: number; max: number }> = {};
+  const stats: Record<string, ContractStat> = {};
+  const slots: Record<string, { tagId: number; name: string }> = {};
 
   const refs = new Map<number, { key: string; level: number }>(); // by resource level id
   const levelsOf = new Map<string, ResourceLevelDef[]>();
   const nextResource = uniqueKeys();
   const ordered = config.resources.filter(r => activeResources.has(r.resourceId)).sort((a, b) => a.resourceId - b.resourceId);
 
-  const player = config.resources.flatMap(r => r.levels).find(l => l.resourceLevelId === config.playerRscLvlId);
+  const activeOf = (r: ResourceDef): ResourceLevelDef[] => r.levels.filter(l => activeLevels.has(l.resourceLevelId));
+  const index = buildConfigIndex(config);
+
+  const start = index.level(config.playerRscLvlId ?? -1);
+  const player = index.resource(start?.resourceId ?? -1);
   const nextStat = uniqueKeys();
-  for (const tag of [...(player?.tags ?? [])].sort((a, b) => (a.tagId ?? 0) - (b.tagId ?? 0))) {
-    if (tag.tagId === undefined || tag.group === 'system') continue;
-    stats[nextStat(camelKey(tag.name ?? '') || `stat${tag.tagId}`)] = { tagId: tag.tagId, max: tag.max };
+  const addStats = (tags: Iterable<ResourceTagDef>, isPlayers: (tagId: number) => boolean): void => {
+    for (const { tagId, name, max } of [...tags].sort((a, b) => (a.tagId ?? 0) - (b.tagId ?? 0))) {
+      if (tagId === undefined) continue;
+      stats[nextStat(camelKey(name ?? '') || `stat${tagId}`)] = { tagId, max, ...(isPlayers(tagId) ? {} : { itemOnly: true as const }) };
+    }
+  };
+  // Those the player starts with come first, so that nothing added to the game later changes their keys.
+  addStats((start?.tags ?? []).filter(t => t.group !== 'system'), () => true);
+  const known = new Set(Object.values(stats).map(s => s.tagId));
+  const numbersOf = (r: ResourceDef): ResourceTagDef[] =>
+    [...(r.tags ?? []), ...activeOf(r).flatMap(l => l.tags)].filter(t => t.group === 'attribute' || t.group === 'custom-attribute');
+  const others = new Map<number | undefined, ResourceTagDef>();
+  const ofPlayer = player ? numbersOf(player) : [];
+  for (const tag of [...ofPlayer, ...ordered.flatMap(numbersOf)]) {
+    if (!others.has(tag.tagId) && !known.has(tag.tagId ?? -1)) others.set(tag.tagId, tag);
+  }
+  addStats(others.values(), tagId => ofPlayer.some(t => t.tagId === tagId));
+
+  // Of all resources: a save can be started as another character.
+  const nextSlot = uniqueKeys();
+  const found = new Map(ordered.flatMap(activeOf).flatMap(l => l.slots ?? []).map(s => [s.tagId, s.name]));
+  for (const [tagId, own] of [...found].sort(([a], [b]) => a - b)) {
+    const tag = index.tag(tagId);
+    if (tag?.group === 'system') continue; // "Party Member", an old use of slots
+    const name = own ?? tag?.name;
+    const key = nextSlot(camelKey(name ?? '') || `slot${tagId}`);
+    slots[key] = { tagId, name: name || key };
   }
 
   const statOf = new Map(Object.entries(stats).map(([key, stat]) => [stat.tagId, key]));
 
   // Keys first: an action may name a resource that comes later.
   for (const r of ordered) {
-    const levels = r.levels.filter(l => activeLevels.has(l.resourceLevelId));
+    const levels = activeOf(r);
     const type = nameIn(ResourceType, r.rscType);
     const key = nextResource(camelKey(r.name) || `${camelKey(type) || 'resource'}${r.resourceId}`);
     levelsOf.set(key, levels);
@@ -124,7 +154,6 @@ export function generateContract(raw: unknown, scenes: readonly unknown[] = []):
   };
 
   // The rule that finds inputs in a real save, asked with stand-in ids for the two places it can answer.
-  const index = buildConfigIndex(config);
   const spots = { playerCharInvGuid: 'player', locationInvGuid: 'place', items: [], processes: [], currentTurn: 0, isTurnBased: false };
   const where = (spec: WorkflowSpecDef): { at?: 'place' } =>
     specParentInvGuid(spec, index, spots) === 'place' ? { at: 'place' } : {};
@@ -233,6 +262,7 @@ export function generateContract(raw: unknown, scenes: readonly unknown[] = []):
     mode: config.isTurnBased ? ('turnBased' as const) : ('realTime' as const),
     resources,
     stats,
+    slots,
     actions,
     navs,
     places,

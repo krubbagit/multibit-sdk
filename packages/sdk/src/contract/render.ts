@@ -11,6 +11,7 @@ export type ResourceKey = keyof typeof contract.resources;
 export type ActionKey = keyof typeof contract.actions;
 export type NavKey = keyof typeof contract.navs;
 export type StatKey = keyof typeof contract.stats;
+export type SlotKey = keyof typeof contract.slots;
 `;
 }
 
