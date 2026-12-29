@@ -7,7 +7,7 @@ What you end up with: three files in your game's folder and about 100 lines of y
 
 ```
 your-game/
-  lib/multibit.global.js           the SDK, one file, no dependencies (about 26 kB gzip)
+  lib/multibit.global.js           the SDK, one file, no dependencies (about 27 kB gzip)
   lib/coords.js                    only for a 3D game: positions to Three.js and back (under 1 kB)
   lib/walk.js                      only for a 3D game: which place the player is in (under 1 kB)
   lib/multibit.sdk.version.txt     which SDK commit that file was built from
