@@ -63,6 +63,8 @@ export class RemoteBackend implements GameBackend {
    * the port's request types stay free of it because a local backend owns its single game.
    */
   private currentGameStateId: number | undefined;
+  /** Counts the requests for a state. Only the newest may say which save the session is on. */
+  private stateRequests = 0;
 
   constructor(options: RemoteBackendOptions) {
     this.http = createRemoteHttp({
@@ -91,12 +93,14 @@ export class RemoteBackend implements GameBackend {
 
   async loadGame(gameStateId: number): Promise<GameState> {
     this.requireIdentity();
+    const request = ++this.stateRequests;
     const raw = await this.http.sendRequired<unknown>({ method: 'GET', path: `/GameState/${gameStateId}` });
-    return this.acceptState(raw);
+    return this.acceptState(raw, request);
   }
 
   async newGame(gameConfigId: number, opts: NewGameOptions = {}): Promise<GameState> {
     this.requireIdentity();
+    const request = ++this.stateRequests;
     let playerRscLvlId = opts.playerRscLvlId;
     if (playerRscLvlId === undefined) {
       if (!this.knownPlayerLevel.has(gameConfigId)) await this.getGameConfig(gameConfigId);
@@ -114,7 +118,7 @@ export class RemoteBackend implements GameBackend {
     // caller supplied, so the payload matches the built-in client's `{gameConfigId, name}` for such configs.
     if (opts.playerRscLvlId !== undefined) body.playerRscLvlId = opts.playerRscLvlId;
     const raw = await this.http.sendRequired<unknown>({ method: 'POST', path: '/GameState', body });
-    return this.acceptState(raw);
+    return this.acceptState(raw, request);
   }
 
   async latestGame(gameConfigId: number): Promise<number | undefined> {
@@ -127,8 +131,9 @@ export class RemoteBackend implements GameBackend {
 
   async resetGame(gameStateId: number): Promise<GameState> {
     this.requireIdentity();
+    const request = ++this.stateRequests;
     const raw = await this.http.sendRequired<unknown>({ method: 'GET', path: `/GameState/reset/${gameStateId}` });
-    return this.acceptState(raw);
+    return this.acceptState(raw, request);
   }
 
   async catchUp(): Promise<Process[]> {
@@ -257,9 +262,13 @@ export class RemoteBackend implements GameBackend {
     }
   }
 
-  /** Maps a state response, persists the swapped JWT, and strips it from what crosses the port. */
-  private acceptState(raw: unknown): GameState {
+  /**
+   * Maps a state response, persists the swapped JWT, and strips it from what crosses the port. An answer that is not to
+   * the newest request leaves the session as it is: another save is open by then, or about to be.
+   */
+  private acceptState(raw: unknown, request: number): GameState {
     const { state, jwtToken } = mapGameState(raw);
+    if (request !== this.stateRequests) return state;
     this.remember((raw as { processes?: unknown }).processes ?? []);
     if (jwtToken) {
       try {

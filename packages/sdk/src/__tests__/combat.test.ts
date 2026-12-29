@@ -77,8 +77,9 @@ async function open(items: Inventory[], answer: (req: StartProcessRequest) => Pa
     sent.push(req);
     return proc({ processGuid: req.processGuid, ...answer(req) });
   };
-  const save = await createSaves(contract, backend, { resume: async () => false }).new();
-  return { save, sent, backend, offered: () => save.available().map(a => a.action) };
+  const saves = createSaves(contract, backend, { resume: async () => false });
+  const save = await saves.new();
+  return { save, saves, sent, backend, offered: () => save.available().map(a => a.action) };
 }
 
 describe('a fight', () => {
@@ -157,6 +158,18 @@ describe('a fight', () => {
     const w = await open([wisp('w', LOC)]);
     expect(await w.save.foeTurn()).toEqual([]);
     expect(w.sent).toEqual([]);
+  });
+
+  it('foeTurn() stops when another save is opened in the middle of it', async () => {
+    const w = await open([wisp('w1', PLAYER), wisp('w2', PLAYER)]);
+    const { startProcess } = w.backend.handlers;
+    w.backend.handlers.startProcess = async req => {
+      const answer = await startProcess(req);
+      await w.saves.new();
+      return answer;
+    };
+    await expect(w.save.foeTurn()).rejects.toMatchObject({ kind: 'precondition' });
+    expect(w.sent).toHaveLength(1);
   });
 
   it('a defeat moves the player and stops the other foes', async () => {

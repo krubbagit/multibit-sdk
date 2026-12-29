@@ -450,6 +450,7 @@ export class Save<C extends GameContract> {
     try {
       const moves: FoeMove<C>[] = [];
       for (const { inventoryGuid } of this.fighting()) {
+        this.assertOpen();
         const row = this.fighting().find(i => i.inventoryGuid === inventoryGuid); // gone when the player was beaten
         const known = row ? (this.store.index.level(row.resourceLevelId)?.workflows ?? []) : [];
         const options = known.filter(w => w.workflowType === WorkflowType.CombatMove && w.status === EntityStatus.Active);
@@ -522,6 +523,7 @@ export class Save<C extends GameContract> {
 
   /** @internal reads what lies at the current place, which the save itself does not carry */
   async loadPlace(): Promise<void> {
+    this.assertOpen();
     const place = this.store.locationInvGuid;
     if (place) this.store.setLocationInventory(await this.places.read(place, this.store.row(place)));
   }
@@ -755,14 +757,20 @@ export class Save<C extends GameContract> {
     return e;
   }
 
-  private async ready(): Promise<void> {
+  /** Checked before every request: the session is that of the save opened last. */
+  private assertOpen(): void {
     if (!this.isOpen(this)) {
       throw new BackendError('precondition', 'Another save was opened after this one. Use that one, or load this one again.');
     }
+  }
+
+  private async ready(): Promise<void> {
+    this.assertOpen();
     if (this.stale) await this.reload();
   }
 
   private async reload(): Promise<void> {
+    this.assertOpen();
     const state = await this.backend.loadGame(this.id);
     this.store.reset(state, this.backend.clock.now());
     await this.loadPlace();

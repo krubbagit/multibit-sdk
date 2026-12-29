@@ -5,6 +5,7 @@ import { generateContract } from '../contract/generate';
 import { L579, LOC, PLAYER } from '../rules/__tests__/helpers';
 import { memoryStorage, type StorageAdapter } from '../storage';
 import { game579Raw } from '../testing/config-fixtures';
+import { deferred, settle } from '../testing/deferred';
 import { jsonResponse, makeJwt } from '../testing/fake-fetch';
 import { BASE, GUID, data, server, wireSave } from '../testing/fake-server';
 
@@ -232,5 +233,75 @@ describe('the first minute of a front end', () => {
     const e = await connect(s).saves.latestOrNew().catch((x: unknown) => x);
     expect(e).toMatchObject({ kind: 'auth' });
     expect(s.calls).toEqual([]);
+  });
+});
+
+describe('one session, one open save', () => {
+  const start = (call: { body?: string }): Response => data({ ...JSON.parse(call.body ?? ''), status: 9, affectedInventory: [] });
+  /** What the server would book a start on: the token names one save, the body another when they got mixed up. */
+  const booked = (s: ReturnType<typeof server>) => {
+    const { headers, body } = s.calls.filter(c => c.route === 'POST /Processes').at(-1)!;
+    return [headers.authorization, JSON.parse(body ?? '').gameStateId];
+  };
+  const bookedOn = (saveId: number) => [`Bearer ${wireSave(saveId).jwtToken}`, saveId];
+
+  it('a re-read of the save before, answered late, does not take the session back', async () => {
+    const late = deferred<Response>();
+    let refuse = true;
+    let made = 0;
+    const s = server({
+      'POST /GameState': () => data(wireSave(++made)),
+      'GET /GameState/1': () => late.promise,
+      'POST /Processes': call => (refuse ? refused(400) : start(call)),
+    });
+    const client = connect(s);
+    await client.players.guest();
+    const old = await client.saves.new();
+    expect((await old.run('wood.buy')).status).toBe('failed'); // so the next call reads the save again
+    const waiting = old.run('wood.buy').catch((e: unknown) => e);
+    await settle();
+    const next = await client.saves.new();
+    late.resolve(data(wireSave(1)));
+    expect(await waiting).toMatchObject({ kind: 'precondition' });
+    refuse = false;
+    expect((await next.run('wood.buy')).status).toBe('awarded');
+    expect(booked(s)).toEqual(bookedOn(2));
+    expect(s.routes().filter(r => r === 'POST /Processes')).toHaveLength(2);
+  });
+
+  it('of two saves opened at once the later one is open, whichever answers first', async () => {
+    const late = deferred<Response>();
+    const s = server({
+      'GET /GameState/1': () => late.promise,
+      'GET /GameState/2': () => data(wireSave(2)),
+      'GET /Processes/updateProcesses': () => data([]),
+      'POST /Processes': start,
+    });
+    const client = connect(s);
+    await client.players.guest();
+    const first = client.saves.load(1).catch((e: unknown) => e);
+    const second = await client.saves.load(2);
+    late.resolve(data(wireSave(1)));
+    expect(await first).toMatchObject({ kind: 'precondition' });
+    expect((await second.run('wood.buy')).status).toBe('awarded');
+    expect(booked(s)).toEqual(bookedOn(2));
+  });
+
+  it('a refused token of an older opening does not sign the newer one out', async () => {
+    const late = deferred<Response>();
+    const s = server({
+      'GET /GameState/1': () => late.promise,
+      'GET /GameState/2': () => data(wireSave(2)),
+      'GET /Processes/updateProcesses': () => data([]),
+      'POST /Processes': start,
+    });
+    const client = connect(s);
+    await client.players.guest();
+    const first = client.saves.load(1).catch((e: unknown) => e);
+    const second = await client.saves.load(2);
+    late.resolve(refused(401));
+    expect(await first).toBeInstanceOf(BackendError);
+    expect((await second.run('wood.buy')).status).toBe('awarded');
+    expect(booked(s)).toEqual(bookedOn(2));
   });
 });

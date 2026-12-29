@@ -832,6 +832,16 @@ describe('travel', () => {
     expect(save.available().map(a => a.action)).not.toContain('toOverlook.travel');
   });
 
+  it('reads nothing on arrival when another save was opened meanwhile', async () => {
+    const { backend, save, saves, ...w } = await atStart();
+    backend.handlers.startProcess = async req => {
+      await saves.new();
+      return proc({ processGuid: req.processGuid, changes: arrival({ backend, saves, ...w }) });
+    };
+    expect(await save.travel('toOverlook.travel')).toMatchObject({ status: 'awarded', place: { key: 'overlook' } });
+    expect(argsOf(backend, 'inventoryForLocation')).toEqual([LOC]);
+  });
+
   it('takes an action key too, and refuses what is not a navigation item', async () => {
     const { backend, save } = await atStart();
     expect((await save.travel('toOverlook.travel')).status).toBe('awarded');

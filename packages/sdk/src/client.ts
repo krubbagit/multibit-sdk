@@ -64,6 +64,7 @@ export function createSaves<C extends GameContract>(
   const { gameId } = contract;
   let config: Promise<GameConfig> | undefined;
   let current: Save<C> | undefined;
+  let openings = 0;
 
   const readConfig = (): Promise<GameConfig> => {
     config ??= backend.getGameConfig(gameId).catch((e: unknown) => {
@@ -74,13 +75,13 @@ export function createSaves<C extends GameContract>(
   };
 
   /** The server can refuse a token that still looks fine. Sign the same guest in again, once. */
-  async function signedIn<T>(call: () => Promise<T>): Promise<T> {
+  async function signedIn<T>(call: () => Promise<T>, isWanted = () => true): Promise<T> {
     try {
       return await call();
     } catch (e) {
-      if (!(e instanceof BackendError) || e.kind !== 'auth') throw e;
+      if (!(e instanceof BackendError) || e.kind !== 'auth' || !isWanted()) throw e;
       backend.auth.clear();
-      if (!(await players.resume())) throw e;
+      if (!(await players.resume()) || !isWanted()) throw e;
       return call();
     }
   }
@@ -88,7 +89,10 @@ export function createSaves<C extends GameContract>(
   async function open(read: () => Promise<GameState>, isNew: boolean): Promise<Save<C>> {
     const rules = await readConfig();
     current = undefined; // from here on the session may point at the new save
-    const state = await signedIn(read);
+    const opening = ++openings;
+    const isNewest = (): boolean => opening === openings;
+    const state = await signedIn(read, isNewest);
+    if (!isNewest()) throw new BackendError('precondition', 'Another save was opened after this one.');
     if (state.gameConfigId !== gameId) {
       throw new BackendError('precondition', `Save ${state.gameStateId} belongs to another game.`);
     }

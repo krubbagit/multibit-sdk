@@ -3,6 +3,7 @@ import { RemoteBackend } from '../remote-backend';
 import { BackendError } from '../errors';
 import { EntityStatus, ProcessType, WorkflowType } from '../domain';
 import { NULL_GUID } from '../domain';
+import { deferred } from '../testing/deferred';
 import { emptyResponse, fakeFetch, jsonResponse, localStorage, makeJwt, setToken, testTokens } from '../testing/fake-fetch';
 
 const BASE = 'https://api.test/api';
@@ -121,6 +122,45 @@ describe('loadGame', () => {
   it('200 without data is invalid-response and does not touch the token', async () => {
     const { backend } = make(jsonResponse(200, { message: 'ok' }));
     expect((await errorOf(backend.loadGame(42))).kind).toBe('invalid-response');
+    expect(localStorage.getItem('token')).toBe(OLD_TOKEN);
+  });
+});
+
+describe('two states asked for at once', () => {
+  /** Answers each request when the test says so, in any order. */
+  function byHand() {
+    const answers: ((saveId: number) => void)[] = [];
+    const bodies: unknown[] = [];
+    const fetchImpl = ((_url: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.body) bodies.push(JSON.parse(String(init.body)));
+      const answer = deferred<Response>();
+      answers.push(gameStateId =>
+        answer.resolve(jsonResponse(200, { data: { ...wireState, gameStateId, jwtToken: makeJwt({}, `save-${gameStateId}`) } })),
+      );
+      return answer.promise;
+    }) as typeof fetch;
+    return { answers, bodies, backend: new RemoteBackend({ baseUrl: BASE, tokens: testTokens(), fetchImpl, nowFn: () => 1_000_000 }) };
+  }
+
+  it.each(['loadGame', 'resetGame', 'newGame'] as const)('the answer to an older %s changes nothing in the session', async older => {
+    const { backend, answers, bodies } = byHand();
+    const first = older === 'newGame' ? backend.newGame(7, { playerRscLvlId: 1 }) : backend[older](1);
+    const second = backend.loadGame(2);
+    answers[1](2);
+    await second;
+    answers[0](1);
+    expect((await first).gameStateId).toBe(1);
+    expect(localStorage.getItem('token')).toBe(makeJwt({}, 'save-2'));
+    void backend.startProcess({ processGuid: 'p', targetInvGuid: 't', quantity: 1 } as never);
+    expect(bodies.at(-1)).toMatchObject({ gameStateId: 2 });
+  });
+
+  it('nor when it comes first', async () => {
+    const { backend, answers } = byHand();
+    const first = backend.loadGame(1);
+    void backend.loadGame(2);
+    answers[0](1);
+    await first;
     expect(localStorage.getItem('token')).toBe(OLD_TOKEN);
   });
 });
