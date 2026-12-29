@@ -2,7 +2,7 @@
 
 import type { ActionKey, GameContract, NavKey, PlaceKey, ResourceKey, StatKey, StoryKey } from './contract/types';
 import { EntityStatus, ProcessType, ResourceType, SpecType, WorkflowType, classifyProcess, newGuid } from './domain';
-import type { GameConfig, GameState, Guid, Inventory, InventoryChange, Process, ResourceTagDef, StartProcessRequest, WorkflowDef } from './domain';
+import type { GameConfig, GameState, Guid, Inventory, InventoryChange, Process, ResourceTagDef, WorkflowDef } from './domain';
 import { BackendError, type BackendErrorKind } from './errors';
 import { Places, type PlaceLoading } from './places';
 import type { GameBackend } from './port';
@@ -245,7 +245,7 @@ interface Ready {
 type Checked<C extends GameContract> = Command<Snapshot, ActionResult<C>, Reason>;
 type Sending<C extends GameContract> = Step<ActionResult<C>>;
 /** Is told whether an earlier attempt may have happened. */
-type Applying<C extends GameContract> = (answer: Process, again?: boolean) => ActionResult<C> | Promise<ActionResult<C>>;
+type Applying<C extends GameContract, A> = (answer: A, again?: boolean) => ActionResult<C> | Promise<ActionResult<C>>;
 /**
  * Looks in what is confirmed for a call whose answer was lost, and gives its result when it happened. `isProof` goes with
  * it: finding nothing then means that it did not.
@@ -700,17 +700,21 @@ export class Save<C extends GameContract> {
     return result;
   }
 
-  /** The step that sends a start or a move: once, or as `insist` does when it is shown early. */
-  private sending(
-    request: StartProcessRequest,
-    apply: Applying<C>,
+  /**
+   * The step that sends a start or a move: once, or as `insist` does when it is shown early. `send` sends the same request
+   * each time, and one that the server can get twice. `isMove`: see `isUnclear`.
+   */
+  private sending<A>(
+    send: () => Promise<A>,
+    isMove: boolean,
+    apply: Applying<C, A>,
     happened: Finding<C>,
     isProof: boolean,
     predict: (at: Snapshot) => Snapshot,
   ): Sending<C> {
     return this.optimistic
-      ? { predict, send: () => this.insist(request, apply, happened, isProof), apply: (result: ActionResult<C>) => result }
-      : { send: () => this.backend.startProcess(request), apply, failed: e => this.refusedOrThrow(e, isUnclear(request, e) ? happened : undefined) };
+      ? { predict, send: () => this.insist(send, isMove, apply, happened, isProof), apply: (result: ActionResult<C>) => result }
+      : { send, apply, failed: e => this.refusedOrThrow(e, isUnclear(isMove, e) ? happened : undefined) };
   }
 
   /**
@@ -721,12 +725,12 @@ export class Save<C extends GameContract> {
    * After a lost answer, or one that leaves it open (`isUnclear`), only that read can settle it. When it cannot be made,
    * does not settle it (`isProof`), or there was no answer to any attempt, the outcome is not known: `unconfirmed`.
    */
-  private async insist(request: StartProcessRequest, apply: Applying<C>, happened: Finding<C>, isProof: boolean): Promise<ActionResult<C>> {
+  private async insist<A>(send: () => Promise<A>, isMove: boolean, apply: Applying<C, A>, happened: Finding<C>, isProof: boolean): Promise<ActionResult<C>> {
     for (let n = 0, unsure = false; ; n++) {
       let result: ActionResult<C> | undefined;
       let error: unknown;
       try {
-        result = await apply(await this.backend.startProcess(request), unsure);
+        result = await apply(await send(), unsure);
       } catch (e) {
         error = e;
         if (isRefusal(e) && !isPassing(e)) result = failed(reasonOf(e));
@@ -734,7 +738,7 @@ export class Save<C extends GameContract> {
       if (result && result.status !== 'failed') return result;
       const isSettled = SETTLED.includes(result?.reason?.code);
       const look = result || n === MAX_REPEATS || !isPassing(error) || (unsure && (error as BackendError).kind === 'server');
-      unsure ||= isLost(error) || isUnclear(request, error);
+      unsure ||= isLost(error) || isUnclear(isMove, error);
       if (look) {
         await this.readAgain();
         const found = unsure && !isSettled && !this.stale && happened();
@@ -779,7 +783,8 @@ export class Save<C extends GameContract> {
       guid,
     );
     return this.sending(
-      request,
+      () => this.backend.startProcess(request),
+      false,
       (answer, again) => this.accept(answer, request.quantity, undefined, again),
       () => {
         const { processes } = this.store.confirmed;
@@ -1324,7 +1329,8 @@ export class Save<C extends GameContract> {
     if ('code' in ready) return ready;
     const { request } = ready;
     return this.sending(
-      request,
+      () => this.backend.startProcess(request),
+      true,
       answer => {
         const refused = transferRefusal(answer);
         if (!refused) {
@@ -1412,8 +1418,8 @@ function assertQuantity(quantity: number): void {
 const isRefusal = (e: unknown): e is BackendError => e instanceof BackendError && e.kind === 'rejected';
 
 /** A 400 without a code. For a move it is a failure while saving or after, so it may have happened; for a start it is a refusal. */
-const isUnclear = ({ procType }: StartProcessRequest, e: unknown): boolean =>
-  procType === ProcessType.IsTransfer && isRefusal(e) && e.status === 400 && !e.code;
+const isUnclear = (isMove: boolean, e: unknown): boolean =>
+  isMove && isRefusal(e) && e.status === 400 && !e.code;
 
 /** The server may have acted although its answer never came. */
 const isLost = (e: unknown): e is BackendError => e instanceof BackendError && ['unreachable', 'server', 'invalid-response'].includes(e.kind);

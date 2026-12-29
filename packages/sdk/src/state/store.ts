@@ -146,16 +146,18 @@ export class SaveStore {
 
   /** Applies one answer and what the server did by itself after it. A Failed process changes no inventory. */
   apply(p: Process, nowMs: number): void {
-    if (p.status !== EntityStatus.Failed) {
-      const changes = collectChanges(p);
-      const { playerCharInvGuid } = this.confirmed;
-      // Travel: the player's own row names the new place, whose rows must not be taken for "elsewhere".
-      const locationInvGuid = placeAfter(changes, playerCharInvGuid) ?? this.confirmed.locationInvGuid;
-      const { byGuid } = applyChanges(this.confirmed, changes, playerCharInvGuid, locationInvGuid).model;
-      this.confirmed = this.confirmed.with({ byGuid, locationInvGuid });
-    }
+    if (p.status !== EntityStatus.Failed) this.applyRows(collectChanges(p));
     this.storeProcess(p, nowMs);
     for (const auto of p.autoProcesses ?? []) this.apply(auto, nowMs);
+  }
+
+  /** Rows of an answer. Each replaces the one that is known, whole. */
+  applyRows(changes: readonly InventoryChange[]): void {
+    const { playerCharInvGuid } = this.confirmed;
+    // Travel: the player's own row names the new place, whose rows must not be taken for "elsewhere".
+    const locationInvGuid = placeAfter(changes, playerCharInvGuid) ?? this.confirmed.locationInvGuid;
+    const { byGuid } = applyChanges(this.confirmed, changes, playerCharInvGuid, locationInvGuid).model;
+    this.confirmed = this.confirmed.with({ byGuid, locationInvGuid });
   }
 
   applyEndTurn(result: EndTurnResult, nowMs: number): void {
