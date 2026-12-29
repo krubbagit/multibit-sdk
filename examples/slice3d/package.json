@@ -1,0 +1,8 @@
+{
+  "name": "multibit-example-slice3d",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": { "slice": "node slice.mjs" },
+  "dependencies": { "@multibit/sdk": "*" }
+}
