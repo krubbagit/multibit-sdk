@@ -15,7 +15,7 @@ export interface TransferOrder {
   readonly item: Guid;
   /** Where to `put` it. */
   readonly chest?: Guid;
-  /** The whole stack when left out. */
+  /** The whole stack when left out, and always for a unique thing. */
   readonly quantity?: number;
 }
 
@@ -107,7 +107,9 @@ export function planTransfer(
   if (!isMovable(kind, row, index)) return { code: 'not_movable', message: `${nameOf(row)} ${NOT_MOVABLE[kind]}.` };
   // A negative quantity is unlimited stock, which the server never moves.
   if (row.quantity < 0) return { code: 'none_left', message: 'There is none of this item left.' };
-  const quantity = order.quantity ?? row.quantity;
+  // The server moves a unique row whole, whatever the count.
+  const unique = index.resource(index.level(row.resourceLevelId)?.resourceId ?? -1)?.isUnique;
+  const quantity = (unique ? undefined : order.quantity) ?? row.quantity;
   if (quantity > row.quantity) return { code: 'quantity_out_of_range', message: `There are only ${row.quantity}.` };
   const to = kind === 'drop' ? undefined : (chest ?? find(playerCharInvGuid)); // a place has no limit
   const refused = to && refusedBy(to, chest ? 'chest' : 'bag', row, quantity, view.items, index);

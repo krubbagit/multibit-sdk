@@ -271,6 +271,28 @@ describe('pick up and drop', () => {
     });
   });
 
+  it('moves a unique row whole, whatever the count, as the server does', async () => {
+    const lying = inv({ resourceLevelId: L579.axe1, rscType: ResourceType.Gear, quantity: 3, parentInvGuid: LOC });
+    const w = world({
+      config: config => {
+        findResource(config, L579.axe1).meta = { canTx: 1 };
+      },
+      extra: [lying],
+    });
+    // The rows are whole, their amounts are the count that was sent.
+    w.backend.handlers.startProcess = async req =>
+      proc({
+        processGuid: req.processGuid,
+        procType: ProcessType.IsTransfer,
+        changes: [change(lying, { quantity: 0, qtyChg: -req.quantity }), change(lying, { parentInvGuid: PLAYER, qtyChg: req.quantity })],
+      });
+    const save = await w.saves.new();
+    const result = await save.pickUp(lying.inventoryGuid, { quantity: 1 });
+    expect(argsOf(w.backend, 'startProcess')).toMatchObject([{ quantity: 3 }]);
+    expect(result).toMatchObject({ quantity: 3, changes: [{ key: 'axe', delta: 3 }] });
+    expect(save.inventory.count('axe')).toBe(3);
+  });
+
   describe.each([
     // The first is how a server answers that does not know `errCode`: with the status it was sent, which is none.
     ['a text only', { status: 0 as EntityStatus }, 'rejected'],
