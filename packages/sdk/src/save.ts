@@ -2,9 +2,10 @@
 
 import type { ActionKey, GameContract, NavKey, PlaceKey, ResourceKey, SlotKey, StatKey, StoryKey } from './contract/types';
 import { EntityStatus, NULL_GUID, ProcessType, ResourceType, SpecType, WorkflowType, classifyProcess, newGuid } from './domain';
-import type { GameConfig, GameState, Guid, Inventory, InventoryChange, PlaceNode, Process, ResourceTagDef, WorkflowDef } from './domain';
+import type { GameConfig, GameState, Guid, Inventory, InventoryChange, PlaceNode, Process, ResourceTagDef, SavedPosition, WorkflowDef } from './domain';
 import { NOT_CARRIED, canEquip, planEquip, planUnequip, predictSlot, slotsOf, wornIn, type ReadySlot } from './equipment';
 import { BackendError, type BackendErrorKind } from './errors';
+import { clientText, createKeeper, type Keeper } from './keeper';
 import { placementOf, pointOf, standsAt, type Frame, type Placement, type Spot } from './placement';
 import { Places, type PlaceChoice, type PlaceLoading } from './places';
 import type { GameBackend } from './port';
@@ -342,6 +343,8 @@ export class Save<C extends GameContract> {
 
   private readonly store: SaveStore;
   private readonly places: Places;
+  /** @internal closed by `client.saves` */
+  readonly keeper: Keeper;
   private prefetching: Promise<void> = Promise.resolve();
   private arrivals = 0;
   /** What was confirmed when it was last shown. When `confirmed` is another one, an answer is being taken in. */
@@ -385,6 +388,15 @@ export class Save<C extends GameContract> {
     this.store = new SaveStore(config, state, backend.clock.now(), changes => this.places.change(changes));
     this.base = this.store.confirmed;
     this.places = new Places(backend, contract.gameId, places, node => this.readAhead(node));
+    this.keeper = createKeeper(
+      {
+        send: (body, isLast) => backend.saveState(this.id, body, isLast),
+        place: () => Number(this.placeOf(this.store.confirmed.locationInvGuid, this.store.confirmed)?.id),
+        isIdle: () => this.pending === 0,
+        moved: () => void (this.stale = true),
+      },
+      { position: JSON.stringify(state.position), clientData: JSON.stringify(state.clientData) },
+    );
     for (const [key, resource] of Object.entries(contract.resources)) {
       this.keyOfResource.set(resource.id, key as ResourceKey<C>);
       for (const level of resource.levels) this.keyOfLevel.set(level.id, key as ResourceKey<C>);
@@ -591,6 +603,40 @@ export class Save<C extends GameContract> {
   }
 
   /**
+   * Remembers where the player stands, for `position` after a reload: a spot in `save.place`, as for `drop`. `null` forgets it.
+   * Call it about once a second. The newest is sent at most every 5 seconds, sooner after walking into another place, and
+   * once more when the page is hidden or closed. It never fails, but for a mistake in the call: this throws at once.
+   */
+  savePosition(at: LocalSpot | null): void {
+    if (at === null) return this.keeper.set('position', 'null');
+    const { locX: x, locY: y, locZ: z, locRot: yaw = 0 } = pointOf(at);
+    const nodeId = Number(this.place?.id);
+    if (nodeId) this.keeper.set('position', JSON.stringify({ nodeId, x, y, z, yaw }), nodeId);
+  }
+
+  /**
+   * Remembers data of the page with the save, such as the air that is left: any JSON of up to 16 KB. `null` forgets it. It is
+   * kept as it is at the call, and sent as with `savePosition`. The game does not read it, and a player can change it.
+   */
+  saveClientData(data: unknown): void {
+    this.keeper.set('clientData', clientText(data));
+  }
+
+  /** Where the player stood in `save.place`: what the page saved last, or what the save had when it was opened. Undefined when that is not known. */
+  get position(): Required<Spot> | undefined {
+    const { nodeId, x, y, z = 0, yaw = 0 } = (this.keeper.get('position') ?? {}) as SavedPosition;
+    return String(nodeId) === this.place?.id ? { x, y, z, yaw } : undefined;
+  }
+
+  /**
+   * What `saveClientData` was given last, or what the save had when it was opened; undefined when there is none. A copy at each
+   * read. It can come from an older version of the page, so check it.
+   */
+  get clientData(): unknown {
+    return this.keeper.get('clientData') ?? undefined;
+  }
+
+  /**
    * Tells the game that the player has walked into another place, in a 3D game: an entry of `layout()`, or its key when no
    * other place has that. `layout()` must have been read. With `optimistic` the place is shown at once when it is known. Being
    * there already is a success. The game refuses a place that is not connected. Safe to call again after an error.
@@ -792,6 +838,7 @@ export class Save<C extends GameContract> {
     const next = this.optimistic ? this.queue.fold(confirmed) : confirmed;
     for (const undone of this.undone.splice(0)) this.tell('rollback', undone);
     this.show(next);
+    this.keeper.look();
   }
 
   private show(next: Snapshot): void {

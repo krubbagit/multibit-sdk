@@ -72,6 +72,8 @@ export function createSaves<C extends GameContract>(
   let config: Promise<GameConfig> | undefined;
   let current: Save<C> | undefined;
   let openings = 0;
+  /** By save: what it still sends after it was closed. */
+  const closing = new Map<number | undefined, Promise<void> | undefined>();
 
   const readConfig = (): Promise<GameConfig> => {
     config ??= backend.getGameConfig(gameId).catch((e: unknown) => {
@@ -103,10 +105,15 @@ export function createSaves<C extends GameContract>(
     return { isNewest, check };
   }
 
-  async function open(read: () => Promise<GameState>, isNew: boolean, { isNewest, check } = begin()): Promise<Save<C>> {
+  /** @param id the save that is read, when it is one that may have been open before */
+  async function open(read: () => Promise<GameState>, id?: number, { isNewest, check } = begin()): Promise<Save<C>> {
     const rules = await readConfig();
     check();
+    if (current) closing.set(current.id, current.keeper.close());
     current = undefined; // from here on the session may point at the new save
+    // Else the page would be given its older position and data, and save them again.
+    await closing.get(id);
+    check();
     const state = await signedIn(read, isNewest);
     check();
     if (state.gameConfigId !== gameId) {
@@ -115,21 +122,20 @@ export function createSaves<C extends GameContract>(
     const save = new Save(backend, contract, rules, state, s => s === current, places, optimistic);
     current = save;
     await save.loadPlace();
-    if (!isNew) await save.settle();
+    if (id !== undefined) await save.settle();
     save.prefetch();
     return save;
   }
 
   return {
-    new: options => open(() => backend.newGame(gameId, options), true),
-    load: saveId => open(() => backend.loadGame(saveId), false),
-    reset: saveId => open(() => backend.resetGame(saveId), true),
+    new: options => open(() => backend.newGame(gameId, options)),
+    load: saveId => open(() => backend.loadGame(saveId), saveId),
+    reset: saveId => open(() => backend.resetGame(saveId)),
     async latestOrNew() {
       const opening = begin();
       const latest = await signedIn(() => backend.latestGame(gameId), opening.isNewest);
       opening.check();
-      const isNew = latest === undefined;
-      return open(() => (isNew ? backend.newGame(gameId) : backend.loadGame(latest)), isNew, opening);
+      return open(() => (latest === undefined ? backend.newGame(gameId) : backend.loadGame(latest)), latest, opening);
     },
   };
 }

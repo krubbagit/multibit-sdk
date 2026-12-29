@@ -86,6 +86,8 @@ export class World {
   readonly running = new Map<string, Row>();
   /** The next bite beats the player, who wakes in the Cellar. The Ghoul stays where the fight was. */
   isDeadly = false;
+  /** What the page keeps with the save. */
+  kept: { position?: Row; clientData?: unknown } = {};
   /** Numbers the server had to round. */
   rounded = 0;
   private made = 0;
@@ -169,6 +171,23 @@ export class World {
         return undefined;
     }
   }
+
+  /** What E-11.1 says about the position and the client data. A string is the code of a refusal. */
+  keep(body: Row): Row | string {
+    const { position: at, clientData } = body;
+    const levels = (v: unknown): number => (typeof v === 'object' && v !== null ? 1 + Math.max(0, ...Object.values(v).map(levels)) : 0);
+    if (at === undefined && clientData === undefined) return 'nothing_to_save';
+    if (at && [at.nodeId, at.x, at.y].some(n => typeof n !== 'number')) return 'invalid_position';
+    if (at && [at.x, at.y, at.z ?? 0].some(n => Math.abs(n) > 1_000_000)) return 'position_out_of_range';
+    if (levels(clientData) > 32) return 'invalid_client_data';
+    if (new TextEncoder().encode(JSON.stringify(clientData)).length > 16_384) return 'client_data_too_large';
+    const positionSaved = !at || at.nodeId === NODES[this.place];
+    if (at !== undefined && positionSaved) this.kept.position = at ?? undefined;
+    if (clientData !== undefined) this.kept.clientData = clientData ?? undefined;
+    return { ...(at !== undefined && { positionSaved }), ...(clientData !== undefined && { clientDataSaved: true }) };
+  }
+  /** As a read of the save has them. */
+  keptNow = (): Row => ({ ...this.kept, position: this.kept.position?.nodeId === NODES[this.place] ? this.kept.position : undefined });
 
   /** A place the player is not in, or a chest that stands there. */
   private isElsewhere(guid: string): boolean {
@@ -273,12 +292,21 @@ export async function open(rows: Row[] = [], { is3d = true, optimistic = false, 
   const world = new World([nav('go', LOC), nav('back', OVERLOOK), thing('gold', L579.gold, { quantity: 99, rscType: 1, ...inBag }), ...rows], is3d);
   /** For the next requests, in order; the server just answers the others. */
   const fates: Fate[] = [];
-  const control = { isDown: false, always: undefined as Fate | undefined };
+  const control = { isDown: false, always: undefined as Fate | undefined, saving: undefined as Fate | undefined };
   const read = (answer: () => unknown) => () => (control.isDown ? offline() : data(answer()));
   const s = server({
     'GET /GameConfig/579': () => data(rules(is3d)),
     'GET /GameState/latestForGame/579': () => data(1),
-    'GET /GameState/1': read(() => ({ ...wireSave(1), inventory: [...world.placeRows(), world.player(), wireSave(1).inventory.find(i => i.inShop), ...world.at(PLAYER)], processes: [...world.running.values()] })),
+    'GET /GameState/1': read(() => ({ ...wireSave(1), inventory: [...world.placeRows(), world.player(), wireSave(1).inventory.find(i => i.inShop), ...world.at(PLAYER)], processes: [...world.running.values()], ...world.keptNow() })),
+    'PUT /GameState/1/position': (call: RecordedCall) => {
+      const body = JSON.parse(call.body ?? '');
+      const act = (): Response => {
+        if (world.isOld) return jsonResponse(404, {});
+        const answer = world.keep(body);
+        return typeof answer === 'string' ? jsonResponse(400, { code: answer }) : data(answer);
+      };
+      return (control.saving ?? (go => go()))(act, body);
+    },
     'GET /Processes/updateProcesses': () => data([]),
     'GET /LocationMaps/forGame/579': () => data([{ locationMapId: 7 }, { locationMapId: 8 }]),
     'GET /LocationNodes/forMap/7': read(() => world.nodesOf(7)),
