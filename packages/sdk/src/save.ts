@@ -185,7 +185,7 @@ export interface Story<C extends GameContract> {
   readonly name: string;
   /** Id of the component that the story belongs to. Set also for a story newer than the contract. */
   readonly resourceId: number;
-  /** The story as the editor saved it, when it was read already: see `save.storyDocument`. This version cannot play it. */
+  /** The story as the editor saved it, when it was read already: see `save.storyDocument`. `playStory` of `@multibit/sdk/story` shows it. */
   readonly doc?: unknown;
 }
 

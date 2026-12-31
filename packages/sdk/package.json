@@ -6,12 +6,13 @@
   "license": "MIT",
   "private": true,
   "type": "module",
-  "sideEffects": false,
+  "sideEffects": ["./dist/mb-timeline-player.js", "./dist/*.global.js"],
   "exports": {
     ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
     "./rules": { "types": "./dist/rules.d.ts", "default": "./dist/rules.js" },
     "./coords": { "types": "./dist/coords.d.ts", "default": "./dist/coords.js" },
     "./walk": { "types": "./dist/walk.d.ts", "default": "./dist/walk.js" },
+    "./story": { "types": "./dist/story.d.ts", "default": "./dist/story.js" },
     "./package.json": "./package.json"
   },
   "types": "./dist/index.d.ts",
@@ -27,6 +28,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "happy-dom": "^15.11.7",
     "publint": "^0.3.0",
     "tsup": "^8.3.0",
     "typescript": "^5.6.0",
