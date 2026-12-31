@@ -43,9 +43,10 @@ export function runBackendContract(name: string, create: () => GameBackend): voi
       }
     });
 
-    it('has a string id, a numeric clock and an auth port', () => {
+    it('has a string id, an API root, a numeric clock and an auth port', () => {
       const backend = create();
       expect(backend.id.length).toBeGreaterThan(0);
+      expect(backend.baseUrl).toMatch(/^https?:.*[^/]$/);
       expect(Number.isFinite(backend.clock.now())).toBe(true);
       expect(typeof backend.auth.hasCredentials()).toBe('boolean');
       expect(typeof backend.auth.clear).toBe('function');

@@ -42,7 +42,7 @@ export function predictTransfer(at: Snapshot, { row, request }: ReadyTransfer, i
         i.status === EntityStatus.Active &&
         i.quantity > 0 &&
         !i.inShop,
-    ) ?? { ...row, inventoryGuid, parentInvGuid, slotTagId: undefined, ...point, sc: undefined, fx: undefined, quantity: 0 };
+    ) ?? { ...row, inventoryGuid, parentInvGuid, slotTagId: undefined, startRscId: undefined, ...point, sc: undefined, fx: undefined, quantity: 0 };
     byGuid.set(onto.inventoryGuid, { ...onto, quantity: onto.quantity + quantity, pending });
     take(byGuid, row, quantity);
   }

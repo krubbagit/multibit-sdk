@@ -3,6 +3,7 @@
 // thrown, because a designer's half-finished row must not stop the player loading.
 
 import type {
+  GameConfig,
   ResourceDef,
   ResourceLevelDef,
   ResourceMeta,
@@ -21,9 +22,38 @@ import type {
   WorkflowType,
 } from './domain';
 import { EntityStatus, WhichInventory } from './domain';
-import { bool, compact, isWire, list, num, optNum, optStr, type Wire } from './wire-util';
+import { bool, compact, isWire, list, num, optNum, optStr, requireNumber, requireWire, type Wire } from './wire-util';
 
 const wires = (v: unknown): Wire[] => list(v).filter(isWire);
+
+export function mapGameConfig(raw: unknown): GameConfig {
+  const w = requireWire(raw, 'game config');
+  return compact({
+    gameConfigId: requireNumber(w, 'gameConfigId', 'game config'),
+    organizationId: num(w.organizationId),
+    name: optStr(w.name) ?? '',
+    desc: optStr(w.desc),
+    imgPath: optStr(w.imgPath),
+    playerRscLvlId: optNum(w.playerRscLvlId),
+    isTurnBased: bool(w.isTurnBased),
+    is3d: bool(w.is3d) || undefined,
+    hoursPerTurn: num(w.hoursPerTurn),
+    secPerHour: num(w.secPerHour),
+    screenWidth: num(w.screenWidth),
+    screenHeight: num(w.screenHeight),
+    isPublic: bool(w.isPublic),
+    pubLvl: num(w.pubLvl),
+    uiDetails: optStr(w.uiDetails),
+    cssVars: optStr(w.cssVars),
+    fontPath: optStr(w.fontPath),
+    uiDetailsParsed: parseUiDetails(w.uiDetails),
+    resources: mapResources(w.resources),
+    tags: mapTags(w.tags),
+    uiElements: mapUiElements(w.uiElements),
+    startResources: list(w.startResources),
+    connections: list(w.connections),
+  });
+}
 
 /** Parses the wire `meta` JSON string. Anything that is not a JSON object becomes `undefined`. */
 export function parseResourceMeta(raw: unknown): ResourceMeta | undefined {
@@ -132,6 +162,7 @@ function mapLevel(w: Wire, resourceId: number, rscType: ResourceType, resourceUn
     resourceId: num(w.resourceId, resourceId),
     level: num(w.level, 1),
     name: optStr(w.effName) ?? optStr(w.name),
+    description: optStr(w.effDescription) || optStr(w.description) || undefined,
     cap: num(w.cap),
     rscType: num(w.rscType, rscType) as ResourceType,
     isUnique: typeof w.isUnique === 'boolean' ? w.isUnique : resourceUnique,

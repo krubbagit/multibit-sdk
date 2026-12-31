@@ -7,7 +7,6 @@ import type {
   AdvanceProcessRequest,
   EndTurnResult,
   EntityStatus,
-  GameConfig,
   GameState,
   Inventory,
   InventoryChange,
@@ -19,21 +18,8 @@ import type {
 } from './domain';
 import { EntityStatus as Status } from './domain';
 import { BackendError } from './errors';
-import { mapResources, mapResourceTags, mapTags, mapUiElements, parseUiDetails } from './wire-config';
-import { bool, compact, frozen, isWire, list, num, optNum, optServerTime, optStr, type Wire } from './wire-util';
-
-function requireWire(value: unknown, what: string): Wire {
-  if (!isWire(value)) throw new BackendError('invalid-response', `The API returned an invalid ${what}.`);
-  return value;
-}
-
-function requireNumber(w: Wire, field: string, what: string): number {
-  const v = w[field];
-  if (typeof v !== 'number' || !Number.isFinite(v)) {
-    throw new BackendError('invalid-response', `The API returned an invalid ${what} (missing ${field}).`);
-  }
-  return v;
-}
+import { mapResourceTags } from './wire-config';
+import { bool, compact, frozen, isWire, list, num, optNum, optServerTime, optStr, requireNumber, requireWire, type Wire } from './wire-util';
 
 function requireString(w: Wire, field: string, what: string): string {
   const v = w[field];
@@ -41,35 +27,6 @@ function requireString(w: Wire, field: string, what: string): string {
     throw new BackendError('invalid-response', `The API returned an invalid ${what} (missing ${field}).`);
   }
   return v;
-}
-
-export function mapGameConfig(raw: unknown): GameConfig {
-  const w = requireWire(raw, 'game config');
-  return compact({
-    gameConfigId: requireNumber(w, 'gameConfigId', 'game config'),
-    organizationId: num(w.organizationId),
-    name: optStr(w.name) ?? '',
-    desc: optStr(w.desc),
-    imgPath: optStr(w.imgPath),
-    playerRscLvlId: optNum(w.playerRscLvlId),
-    isTurnBased: bool(w.isTurnBased),
-    is3d: bool(w.is3d) || undefined,
-    hoursPerTurn: num(w.hoursPerTurn),
-    secPerHour: num(w.secPerHour),
-    screenWidth: num(w.screenWidth),
-    screenHeight: num(w.screenHeight),
-    isPublic: bool(w.isPublic),
-    pubLvl: num(w.pubLvl),
-    uiDetails: optStr(w.uiDetails),
-    cssVars: optStr(w.cssVars),
-    fontPath: optStr(w.fontPath),
-    uiDetailsParsed: parseUiDetails(w.uiDetails),
-    resources: mapResources(w.resources),
-    tags: mapTags(w.tags),
-    uiElements: mapUiElements(w.uiElements),
-    startResources: list(w.startResources),
-    connections: list(w.connections),
-  });
 }
 
 /** Position and look as they were written; `placementOf` knows what they mean. */
@@ -100,6 +57,7 @@ export function mapInventory(raw: unknown): Inventory {
     ord: num(w.ord),
     status: num(w.status, Status.Active) as EntityStatus,
     inShop: bool(w.inShop),
+    startRscId: optNum(w.startRscId),
     slotTagId: optNum(w.slotTagId),
     uiGroup: optStr(w.uiGroup),
     tags: mapResourceTags(w.tags),

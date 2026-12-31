@@ -7,7 +7,7 @@ import { EntityStatus, ResourceType, SpecType, SysTriggerType, WorkflowType } fr
 import type { ResourceDef, ResourceLevelDef, ResourceTagDef, WorkflowDef, WorkflowSpecDef } from '../domain';
 import { buildConfigIndex } from '../rules/config-index';
 import { specParentInvGuid } from '../rules/requirements';
-import { mapGameConfig } from '../wire';
+import { mapGameConfig } from '../wire-config';
 import { FIXED_LOCATION } from '../wire-places';
 import { isWire, list, optStr, type Wire } from '../wire-util';
 import { camelKey, uniqueKeys } from './keys';

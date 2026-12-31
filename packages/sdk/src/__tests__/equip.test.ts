@@ -11,7 +11,7 @@ import type { Item, Rollback, Save } from '../save';
 import { Snapshot } from '../state/store';
 import { deferred, settle } from '../testing/deferred';
 import { FakeBackend, sampleState } from '../testing/fake-backend';
-import { mapGameConfig } from '../wire';
+import { mapGameConfig } from '../wire-config';
 
 const [AIR, TANK, HAT] = [9002, 9001, 9000];
 const L = { reef: 1, diver: 2, tankA: 3, tankB: 4, charm: 5, flask: 6, pump: 7, buddy: 8, chest: 9 };

@@ -34,6 +34,7 @@ export const readNodes = async (http: RemoteHttp, mapId: number): Promise<PlaceN
       origin: { x: num(n.originX), y: num(n.originY), z: num(n.originZ) },
       yaw: num(n.yaw),
       size: size.x && size.y && size.z ? size : undefined,
+      imgPath: optStr(n.imgPath) || undefined,
       inventory: isWire(n.invItem) ? mapInventory(n.invItem) : undefined,
     });
   });
@@ -119,6 +120,7 @@ export function mapScene(raw: unknown): PlaceScene {
         name: optStr(i.name),
         quantity: num(i.quantity),
         imgPath: optStr(i.imgPath),
+        startRscId: optNum(i.startResourceId),
         ...mapPosition({ ...i, rot: i.rotation, sc: i.scale, fx: i.flipX }), // a scene has other names for them
       }),
     ),

@@ -310,13 +310,13 @@ export const offline = (): never => {
 };
 export const lost: Fate = act => (act(), offline());
 
-interface OpenOptions extends Pick<ClientOptions<GameContract>, 'places' | 'optimistic'> {
+interface OpenOptions extends Pick<ClientOptions<GameContract>, 'places' | 'optimistic' | 'arrivalMarker'> {
   is3d?: boolean;
   /** Instead of what the server does by itself. */
   routes?: (world: () => World) => Routes;
 }
 
-export async function open(rows: Row[] = [], { is3d = true, optimistic = false, places, routes = () => ({}) }: OpenOptions = {}) {
+export async function open(rows: Row[] = [], { is3d = true, optimistic = false, places, arrivalMarker, routes = () => ({}) }: OpenOptions = {}) {
   const world = new World([nav('go', LOC), nav('back', OVERLOOK), thing('gold', L579.gold, { quantity: 99, rscType: 1, ...inBag }), ...rows], is3d);
   /** For the next requests, in order; the server just answers the others. */
   const fates: Fate[] = [];
@@ -371,7 +371,7 @@ export async function open(rows: Row[] = [], { is3d = true, optimistic = false, 
     },
     ...routes(() => world),
   });
-  const client = createClient({ contract, baseUrl: BASE, storage: memoryStorage(), fetch: s.impl, optimistic, ...(places && { places }) });
+  const client = createClient({ contract, baseUrl: BASE, storage: memoryStorage(), fetch: s.impl, optimistic, arrivalMarker, ...(places && { places }) });
   await client.players.guest();
   const save: Save<GameContract> = await client.saves.latestOrNew();
   const undone: Rollback[] = [];

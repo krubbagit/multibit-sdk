@@ -2,6 +2,7 @@
 // read as possibly absent and a wrong-typed value falls back instead of throwing.
 
 import { parseServerTime } from './domain';
+import { BackendError } from './errors';
 
 export type Wire = Record<string, unknown>;
 
@@ -49,4 +50,17 @@ export function compact<T extends object>(obj: T): T {
     if (obj[key] === undefined) delete obj[key];
   }
   return obj;
+}
+
+export function requireWire(value: unknown, what: string): Wire {
+  if (!isWire(value)) throw new BackendError('invalid-response', `The API returned an invalid ${what}.`);
+  return value;
+}
+
+export function requireNumber(w: Wire, field: string, what: string): number {
+  const v = w[field];
+  if (typeof v !== 'number' || !Number.isFinite(v)) {
+    throw new BackendError('invalid-response', `The API returned an invalid ${what} (missing ${field}).`);
+  }
+  return v;
 }

@@ -2,7 +2,7 @@
 
 import type { ActionKey, GameContract, NavKey, PlaceKey, ResourceKey, SlotKey, StatKey, StoryKey } from './contract/types';
 import { EntityStatus, NULL_GUID, ProcessType, ResourceType, SpecType, WorkflowType, classifyProcess, newGuid } from './domain';
-import type { GameConfig, GameState, Guid, Inventory, InventoryChange, PlaceNode, Process, ResourceTagDef, SavedPosition, StoryChoiceAnswer, StoryDoc, WorkflowDef } from './domain';
+import type { GameConfig, GameState, Guid, Inventory, InventoryChange, PlaceNode, PlaceScene, Process, ResourceTagDef, SavedPosition, StoryChoiceAnswer, StoryDoc, WorkflowDef } from './domain';
 import { NOT_CARRIED, canEquip, planEquip, planUnequip, predictSlot, slotsOf, wornIn, type ReadySlot } from './equipment';
 import { BackendError, type BackendErrorKind } from './errors';
 import { createItemKeeper } from './item-keeper';
@@ -22,6 +22,7 @@ import { requirementLines } from './rules/requirement-message';
 import { effectiveTags, missingRequirements, specParentInvGuid } from './rules/requirements';
 import { isLive } from './rules/view';
 import { buildStartRequest } from './start-request';
+import { compareInventory } from './state/inventory-model';
 import { storyHasChoices } from './story-doc';
 import { SaveStore, collectChanges, looksSame, placeAfter, type Snapshot } from './state/store';
 import { isMovable, isUsableChest, isWithin, planTransfer, transferRefusal, withoutOtherSide, type ReadyTransfer, type TransferKind, type TransferOrder } from './transfers';
@@ -263,10 +264,26 @@ export interface StoryChoiceResult<C extends GameContract> extends ActionResult<
   /** Also in `stories` when the player got it: do not play it twice. */
   readonly next?: NextStory<C>;
   /**
-   * Where the choice leads. The player has not moved. Always has its `id`; `key` is undefined and `name` can be empty when
-   * the save has read nothing about that place.
+   * Where the choice leads. The player has not moved: `save.travelTo` takes them there. Always has its `id`; `key` is
+   * undefined and `name` can be empty when the save has read nothing about that place.
    */
   readonly travelTo?: Place<C>;
+}
+
+/** @internal A name and a picture for a choice of a story. */
+export interface StoryCard {
+  readonly name: string;
+  readonly imgPath?: string;
+}
+
+/** @internal What `@multibit/sdk/story` needs from a save, in plain values: it is a bundle of its own. */
+export interface StoryHost {
+  /** The API root, without a slash at the end. */
+  readonly apiBase: string;
+  /** What a choice can give, by the id of its level: every level of the game, also those that are newer than the contract. */
+  actionCatalog(): Readonly<Record<number, StoryCard & { readonly rscType: number; readonly description?: string }>>;
+  /** Places by node id, as far as something that was read names them. */
+  nodeCatalog(): Readonly<Record<number, StoryCard>>;
 }
 
 /** One foe's move in `save.foeTurn()`. */
@@ -324,13 +341,13 @@ export interface SaveChange {
 
 /** Only with `optimistic`: a call that was accepted and then did not happen. */
 export interface Rollback {
-  readonly call: 'run' | 'enterPlace' | TransferKind | 'equip' | 'unequip';
+  readonly call: 'run' | 'enterPlace' | 'travelTo' | TransferKind | 'equip' | 'unequip';
   /** The action key or the item id the call was given, or the `id` of the place. */
   readonly subject: string;
   /**
    * As in the result; for a call that threw, `code` is that of the error, or its `kind`. With `unconfirmed` an answer was
    * lost and it is not known whether the call happened, so do not repeat it without asking the player. Only `enterPlace`,
-   * `equip`, `unequip`, `move` and `unplace` are safe to repeat.
+   * `travelTo`, `equip`, `unequip`, `move` and `unplace` are safe to repeat.
    */
   readonly reason: Reason;
 }
@@ -390,7 +407,7 @@ const PICK_KINDS: readonly unknown[] = ['award', 'nextStory', 'travel'] satisfie
 /** Reasons that tell how a call ended, also when it was a repeat that got the answer. */
 const SETTLED: readonly unknown[] = ['nothing_done', 'cancelled', 'process_failed'];
 
-const own = (o: object, key: string): boolean => Object.prototype.hasOwnProperty.call(o, key);
+export const own = (o: object, key: string): boolean => Object.prototype.hasOwnProperty.call(o, key);
 
 export class Save<C extends GameContract> {
   readonly id: number;
@@ -414,6 +431,9 @@ export class Save<C extends GameContract> {
   private readonly keyOfLevel = new Map<number, ResourceKey<C>>();
   private readonly keyOfWorkflow = new Map<Guid, ActionKey<C>>();
   private readonly collecting = new Map<Guid, Promise<ActionResult<C>>>();
+  /** Places whose arrival markers the console was told about. */
+  private readonly warned = new Set<string>();
+  private actionCards: ReturnType<StoryHost['actionCatalog']> | undefined;
   /** Rows of stories whose own action was started. */
   private readonly begun = new Set<Guid>();
   /** Processes the server said are not done yet: when to ask again. */
@@ -446,6 +466,7 @@ export class Save<C extends GameContract> {
     private readonly isOpen: (save: Save<C>) => boolean,
     places: PlaceLoading,
     private readonly optimistic: boolean,
+    private readonly arrivalMarker?: ResourceKey<C>,
   ) {
     this.id = state.gameStateId;
     this.store = new SaveStore(config, state, backend.clock.now(), changes => {
@@ -781,44 +802,97 @@ export class Save<C extends GameContract> {
    * first, which need not be the current one: see its `id`.
    */
   peek(place: PlaceKey<C> | Place<C>): PlacePreview<C> | undefined {
-    const { shown } = this.store;
-    const isWanted = matching(place);
-    const { known } = this.places;
-    for (const guid of new Set([...known.keys(), ...shown.left.keys(), shown.locationInvGuid ?? ''])) {
-      const { row = shown.row(guid), items = [] } = known.get(guid) ?? {};
-      if (!row) continue;
-      const key = this.keyOfLevel.get(row.resourceLevelId) as string as PlaceKey<C> | undefined;
-      const its = this.idAndName(row);
-      if (!isWanted(its.id, key)) continue;
+    const found = this.lookAt(place);
+    if (!found) return undefined;
+    const { id, key, name, row, scene } = found;
+    if (row) {
       return {
-        ...its,
+        ...compact({ id, name }),
         key,
         from: 'save',
         ...(row.fullImgPath ? { imageUrl: row.fullImgPath } : {}),
-        items: (guid === shown.locationInvGuid ? shown.items : (shown.left.get(guid) ?? items))
-          .filter(i => i.parentInvGuid === guid && i.inventoryGuid !== shown.playerCharInvGuid && !i.inShop && isLive(i))
-          .map(i => ({ id: i.inventoryGuid, ...this.look(i), ...this.standing(i) })),
+        items: this.lying(row.inventoryGuid).map(i => ({ id: i.inventoryGuid, ...this.look(i), ...this.standing(i) })),
       };
     }
-    for (const [id, scene] of this.places.scenes) {
+    return {
+      id,
+      key,
+      name,
+      from: 'scene',
+      ...(scene.imgPath ? { imageUrl: scene.imgPath } : {}),
+      items: scene.items.map(i => ({
+        key: this.keyOfResource.get(i.resourceId),
+        name: i.name ?? this.store.index.resource(i.resourceId)?.name ?? '',
+        quantity: amount(i),
+        ...(i.imgPath ? { imageUrl: i.imgPath } : {}),
+        ...(this.is3d ? this.standing(i) : {}), // in 2D it can be a slot worked out for the drawing
+      })),
+    };
+  }
+
+  /** A place that was read, or the current one: by its row in the save, or else as it is drawn in the editor. */
+  private lookAt(place: PlaceKey<C> | Place<C>): (Place<C> & ({ row: Inventory; scene?: undefined } | { row?: undefined; scene: PlaceScene })) | undefined {
+    const { shown } = this.store;
+    const isWanted = matching(place);
+    const { known, scenes } = this.places;
+    for (const guid of new Set([...known.keys(), ...shown.left.keys(), shown.locationInvGuid ?? ''])) {
+      const row = known.get(guid)?.row ?? shown.row(guid);
+      if (!row) continue;
+      const key = this.keyOfLevel.get(row.resourceLevelId) as string as PlaceKey<C> | undefined;
+      const its = this.idAndName(row);
+      if (isWanted(its.id, key)) return { ...its, key, row };
+    }
+    for (const [id, scene] of scenes) {
       const key = this.keyOfResource.get(scene.resourceId) as string as PlaceKey<C> | undefined;
-      if (!isWanted(String(id), key)) continue;
-      return {
-        id: String(id),
-        key,
-        name: scene.name,
-        from: 'scene',
-        ...(scene.imgPath ? { imageUrl: scene.imgPath } : {}),
-        items: scene.items.map(i => ({
-          key: this.keyOfResource.get(i.resourceId),
-          name: i.name ?? this.store.index.resource(i.resourceId)?.name ?? '',
-          quantity: amount(i),
-          ...(i.imgPath ? { imageUrl: i.imgPath } : {}),
-          ...(this.is3d ? this.standing(i) : {}), // in 2D it can be a slot worked out for the drawing
-        })),
-      };
+      if (isWanted(String(id), key)) return { id: String(id), key, name: scene.name, scene };
     }
     return undefined;
+  }
+
+  /** What lies in a place, as `save` shows it. */
+  private lying(guid: Guid): Inventory[] {
+    const { shown } = this.store;
+    const items = guid === shown.locationInvGuid ? shown.items : (shown.left.get(guid) ?? this.places.known.get(guid)?.items ?? []);
+    return items.filter(i => i.parentInvGuid === guid && i.inventoryGuid !== shown.playerCharInvGuid && !i.inShop && isLive(i));
+  }
+
+  /**
+   * Where the player arrives in a place, the current one by default: the `placement` of the `arrivalMarker` of `createClient`
+   * that stands there. Of several the one that the designer placed first counts, and the console tells it once per place.
+   * Undefined without such an option, or when none stands there; also when the place was not read: `placeRead` tells the two
+   * apart. Makes no request.
+   * The marker is in `inventory` and `peek` like any other item. Do not draw it there, nor offer it to the player.
+   */
+  arrivalSpot(place?: PlaceKey<C> | Place<C>): Placement | undefined {
+    const { arrivalMarker, is3d } = this;
+    const { shown } = this.store;
+    const found = place === undefined ? undefined : this.lookAt(place);
+    if (arrivalMarker === undefined || (place !== undefined && !found)) return undefined;
+    const { id: resourceId } = this.contract.resources[arrivalMarker];
+    const guid = found ? found.row?.inventoryGuid : shown.locationInvGuid;
+    const markers = found?.scene
+      ? found.scene.items.filter(i => is3d && i.resourceId === resourceId) // for 2D see `peek`
+      : this.lying(guid ?? '').filter(i => this.resourceOf(i) === resourceId).sort(compareInventory);
+    const spots = markers
+      .flatMap(i => ({ placement: placementOf(i, is3d) ?? [], order: i.startRscId ?? Number.MAX_SAFE_INTEGER }))
+      .sort((a, b) => a.order - b.order)
+      .flatMap(i => i.placement);
+    const { id = guid ?? '', name = '' } = found ?? this.place ?? {};
+    if (spots.length > 1 && !this.warned.has(id)) {
+      this.warned.add(id);
+      console.warn(`MultiBit: "${arrivalMarker}" stands ${spots.length} times in "${name}". The player arrives at the one that was placed first.`);
+    }
+    return spots[0];
+  }
+
+  /**
+   * Whether it is known what stands in a place, the current one by default. False for a place that was never read, and after an
+   * arrival whose read failed: the player is there, and `inventory` has nothing of it. The next call to the game reads it
+   * again; `catchUp()` is one that changes nothing else. Makes no request.
+   */
+  placeRead(place?: PlaceKey<C> | Place<C>): boolean {
+    const found = place === undefined ? undefined : this.lookAt(place);
+    return !!found?.scene || this.places.known.has((place === undefined ? this.store.shown.locationInvGuid : found?.row?.inventoryGuid) ?? '');
   }
 
   /** Resolves when reading ahead is done, for a loading screen. Never fails. */
@@ -942,13 +1016,82 @@ export class Save<C extends GameContract> {
       const [found, other] = this.layoutOf(list).filter(p => isWanted(p.id, p.key));
       if (!found) throw new BackendError('precondition', 'That place is not in `layout()`.');
       if (other) throw new BackendError('precondition', `More than one place is "${found.key}". Pass an entry of \`layout()\`.`);
-      const { id } = found;
-      const guid = newGuid();
-      // A step goes on from the one before it, which need not be shown.
-      const before = this.queue.walks[this.queue.walks.length - 1];
-      const from = before ? before.to : this.place?.id;
-      return this.submit(at => this.planEnter(id, from, before, at, guid), undefined, ['enterPlace', id], id);
+      return this.enter('enterPlace', found.id);
     });
+  }
+
+  private enter(call: 'enterPlace' | 'travelTo', id: string): Promise<ActionResult<C>> {
+    const guid = newGuid();
+    // A step goes on from the one before it, which need not be shown.
+    const before = this.queue.walks[this.queue.walks.length - 1];
+    const from = before ? before.to : this.place?.id;
+    return this.submit(at => this.planEnter(id, from, before, at, guid), undefined, [call, id], id);
+  }
+
+  /**
+   * Takes the player to another place, in a 2D and in a 3D game: to the `travelTo` of a story's choice, or any other `Place`
+   * with an `id`, also one of which nothing was read. For a player who walks there is `enterPlace`. On arrival the result has
+   * `place`, and `save` shows it with what stands there. One request, and those that read the place; it never needs
+   * `layout()`. Being there already is a success without a request. The game refuses a place that is not connected: that is a
+   * `failed` result, and the player stays. Safe to call again after an error. A beaten player wakes with it, as with
+   * `enterPlace`, and with `optimistic` it is shown at once under the same conditions.
+   * A key works for a place that a navigation item leads to, or that something read tells about; else this throws, as it does
+   * when more than one such place has the key.
+   * Afterwards put the player at `arrivalSpot()`, tell that to `savePosition`, and call `reset(save.place)` of `trackPlaces`.
+   */
+  travelTo(place: PlaceKey<C> | Place<C>): Promise<ActionResult<C>> {
+    return attempt(() => {
+      const { id, key } = typeof place === 'string' ? { id: undefined, key: place } : place;
+      if (id) {
+        if (!(Number.isInteger(Number(id)) && Number(id) > 0)) throw new BackendError('precondition', `"${id}" is not the \`id\` of a place.`);
+        return this.enter('travelTo', id);
+      }
+      if (key === undefined || !own(this.contract.places, key)) throw new BackendError('precondition', `"${key}" is not a place of this contract.`);
+      const [found, other] = this.nodesOf(key);
+      if (found === undefined) throw new BackendError('precondition', `Nothing that was read tells where "${key}" is. Pass a place with an \`id\`.`);
+      if (other !== undefined) throw new BackendError('precondition', `More than one place is "${key}". Pass one with an \`id\`.`);
+      return this.enter('travelTo', String(found));
+    });
+  }
+
+  /** The places with this key, by node, as far as it is known without a request. */
+  private nodesOf(key: PlaceKey<C>): number[] {
+    const { navs, actions } = this.contract;
+    const led = Object.keys(navs).flatMap(nav => (navs[nav].to === key ? (this.store.index.workflow(actions[nav].workflowGuid)?.destNodeId ?? []) : []));
+    return [...new Set([...led, ...this.nodesKnown().filter(id => this.placeAt(id).key === key)])];
+  }
+
+  /** The nodes of which something was read. */
+  private nodesKnown(): number[] {
+    const { names, mapOf, scenes } = this.places;
+    const rows = this.store.confirmed.items.map(i => i.nodeId ?? 0);
+    return [...new Set([...names.keys(), ...mapOf.keys(), ...scenes.keys(), ...rows])].filter(id => id > 0);
+  }
+
+  /** @internal for `@multibit/sdk/story`. Makes no request; each part is made when it is asked for. */
+  storyHost(): StoryHost {
+    return {
+      apiBase: this.backend.baseUrl,
+      actionCatalog: () => (this.actionCards ??= this.cardsOfLevels()),
+      nodeCatalog: () =>
+        Object.fromEntries(
+          this.nodesKnown().flatMap(id => {
+            const { name } = this.placeAt(id);
+            return name ? [[id, compact({ name, imgPath: this.places.node(id)?.imgPath })]] : [];
+          }),
+        ),
+    };
+  }
+
+  private cardsOfLevels(): ReturnType<StoryHost['actionCatalog']> {
+    return Object.fromEntries(
+      this.store.index.config.resources.flatMap(({ rscType, imgPath, levels }) =>
+        levels.map(level => [
+          level.resourceLevelId,
+          compact({ name: this.nameOf(level), imgPath: level.imgPath ?? imgPath, rscType, description: level.description }),
+        ]),
+      ),
+    );
   }
 
   private planEnter(id: string, from: string | undefined, before: unknown, at: Snapshot, guid: Guid): Sending<C> | Reason {

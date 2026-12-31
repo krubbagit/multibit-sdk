@@ -8,7 +8,7 @@
 import game579 from './fixtures/game-579.config.json';
 import synthetic from './fixtures/synthetic-rules.config.json';
 import type { GameConfig, ResourceLevelDef, WorkflowDef } from '../domain';
-import { mapGameConfig } from '../wire';
+import { mapGameConfig } from '../wire-config';
 
 export const game579Raw: unknown = game579;
 export const syntheticRaw: unknown = synthetic;

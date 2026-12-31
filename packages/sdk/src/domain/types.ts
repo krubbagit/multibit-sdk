@@ -116,6 +116,7 @@ export interface ResourceLevelDef {
   resourceId: number;
   level: number;
   name?: string;
+  description?: string;
   cap: number;
   rscType: ResourceType;
   isUnique: boolean;
@@ -188,6 +189,8 @@ export interface PlaceNode {
   origin: { x: number; y: number; z: number };
   yaw: number;
   size?: { x: number; y: number; z: number };
+  /** The picture it has on the map, when the designer gave it one. */
+  imgPath?: string;
   /** The place's own row in the open save. Absent while the player has never entered its map. */
   inventory?: Inventory;
 }
@@ -197,7 +200,7 @@ export interface PlaceScene {
   resourceId: number;
   name: string;
   imgPath?: string;
-  items: ({ resourceId: number; name?: string; quantity: number; imgPath?: string } & Pick<Inventory, 'x' | 'y' | 'z' | 'rot' | 'sc' | 'fx'>)[];
+  items: ({ resourceId: number; name?: string; quantity: number; imgPath?: string } & Pick<Inventory, 'x' | 'y' | 'z' | 'rot' | 'sc' | 'fx' | 'startRscId'>)[];
 }
 
 /** A story as the editor saved it: what a player of stories needs. It is shared between reads, so copy it before changing it. */
@@ -319,6 +322,8 @@ export interface Inventory {
   status: EntityStatus;
   /** A shop stack: for sale, not the player's to spend or see in the location list. */
   inShop: boolean;
+  /** What the designer placed that this row comes from. Absent for what came into the game later. */
+  startRscId?: number;
   slotTagId?: number;
   uiGroup?: string;
   /** The row's own tags (an awarded row carries copies of its level's tags). */

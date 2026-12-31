@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import game579 from '../testing/fixtures/game-579.config.json';
 import synthetic from '../testing/fixtures/synthetic-rules.config.json';
 import { EntityStatus, ResourceType, SpecType, UiElementType, UiLocationType, WorkflowType } from '../domain';
-import { mapGameConfig, mapInventory, mapProcess } from '../wire';
-import { parseResourceMeta, parseUiDetails } from '../wire-config';
+import { mapInventory, mapProcess } from '../wire';
+import { mapGameConfig, parseResourceMeta, parseUiDetails } from '../wire-config';
 
 const cfg = mapGameConfig(game579);
 const level = (id: number) => cfg.resources.flatMap(r => r.levels).find(l => l.resourceLevelId === id)!;

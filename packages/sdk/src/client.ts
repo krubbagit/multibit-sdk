@@ -1,5 +1,5 @@
 import { DEFAULT_BASE_URL } from './base-url';
-import type { GameContract } from './contract/types';
+import type { GameContract, ResourceKey } from './contract/types';
 import type { GameConfig, GameState, NewGameOptions } from './domain';
 import { BackendError } from './errors';
 import { createRemoteHttp } from './http';
@@ -7,7 +7,7 @@ import type { PlaceLoading } from './places';
 import { createPlayers, type Players } from './players';
 import type { GameBackend } from './port';
 import { RemoteBackend } from './remote-backend';
-import { Save } from './save';
+import { Save, own } from './save';
 import { createTokenStore, defaultStorage, type StorageAdapter } from './storage';
 
 export interface ClientOptions<C extends GameContract> {
@@ -30,6 +30,11 @@ export interface ClientOptions<C extends GameContract> {
    * see `save.on('rollback')`. Default: false.
    */
   optimistic?: boolean;
+  /**
+   * The component that marks where the player arrives in a place, when the game has one: the designer puts one of it in each
+   * place. `save.arrivalSpot()` gives where it stands. Costs no request.
+   */
+  arrivalMarker?: ResourceKey<C>;
 }
 
 export interface Saves<C extends GameContract> {
@@ -57,7 +62,7 @@ export function createClient<const C extends GameContract>(options: ClientOption
   const tokens = createTokenStore(storage, `${prefix}:token`);
   const players = createPlayers(createRemoteHttp({ baseUrl, fetchImpl: options.fetch, tokens }), storage, `${prefix}:guest`, `${prefix}:email`);
   const backend = new RemoteBackend({ baseUrl, fetchImpl: options.fetch, tokens });
-  return { contract: options.contract, players, saves: createSaves(options.contract, backend, players, options.places, options.optimistic) };
+  return { contract: options.contract, players, saves: createSaves(options.contract, backend, players, options.places, options.optimistic, options.arrivalMarker) };
 }
 
 /** @internal separate from `createClient` so tests can pass a fake backend */
@@ -67,7 +72,11 @@ export function createSaves<C extends GameContract>(
   players: Pick<Players, 'resume'>,
   places: PlaceLoading = 'lazy',
   optimistic = false,
+  arrivalMarker?: ResourceKey<C>,
 ): Saves<C> {
+  if (arrivalMarker !== undefined && !own(contract.resources, arrivalMarker)) {
+    throw new BackendError('precondition', `"${arrivalMarker}" is not a component of this contract, so it cannot be the \`arrivalMarker\`.`);
+  }
   const { gameId } = contract;
   let config: Promise<GameConfig> | undefined;
   let current: Save<C> | undefined;
@@ -119,7 +128,7 @@ export function createSaves<C extends GameContract>(
     if (state.gameConfigId !== gameId) {
       throw new BackendError('precondition', `Save ${state.gameStateId} belongs to another game.`);
     }
-    const save = new Save(backend, contract, rules, state, s => s === current, places, optimistic);
+    const save = new Save(backend, contract, rules, state, s => s === current, places, optimistic, arrivalMarker);
     current = save;
     await save.loadPlace();
     if (id !== undefined) await save.settle();

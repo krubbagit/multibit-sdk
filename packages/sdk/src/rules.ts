@@ -2,4 +2,4 @@
 // and tests that work on raw game configs.
 export * from './rules/index';
 export * from './domain';
-export { mapGameConfig } from './wire';
+export { mapGameConfig } from './wire-config';

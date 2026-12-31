@@ -87,6 +87,7 @@ export interface FakeBackendHandlers {
 
 export class FakeBackend implements GameBackend {
   readonly id = 'fake';
+  readonly baseUrl = 'https://fake.test/api';
   /** Scripted epoch ms for `clock.now()`; undefined = real time. */
   clockMs: number | undefined;
   /** Every `clock.observe` argument, in order. */

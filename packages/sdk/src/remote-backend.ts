@@ -29,7 +29,6 @@ import {
   dropInputEchoes,
   latestServerNow,
   mapEndTurn,
-  mapGameConfig,
   mapGameState,
   mapInventory,
   mapProcess,
@@ -39,6 +38,7 @@ import {
   toWireStart,
   wireProcessesIn,
 } from './wire';
+import { mapGameConfig } from './wire-config';
 import { mapIdOf, mapScene, readLocationStories, readMapIds, readNodes, readStory, readStoryDocs, sendStoryChoice } from './wire-places';
 
 export interface RemoteBackendOptions {
@@ -51,6 +51,7 @@ export interface RemoteBackendOptions {
 
 export class RemoteBackend implements GameBackend {
   readonly id = 'remote';
+  readonly baseUrl: string;
   readonly clock: BackendClock;
   readonly auth: AuthPort;
 
@@ -78,6 +79,7 @@ export class RemoteBackend implements GameBackend {
       fetchImpl: options.fetchImpl,
       tokens: options.tokens,
     });
+    this.baseUrl = this.http.baseUrl;
     this.clock = createRemoteClock(options.nowFn);
     const tokens = this.http.tokens;
     this.auth = {

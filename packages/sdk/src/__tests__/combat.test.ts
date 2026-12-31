@@ -7,7 +7,7 @@ import type { Inventory, InventoryChange, Process, ResourceTagDef, StartProcessR
 import { LOC, PLAYER, inv, proc } from '../rules/__tests__/helpers';
 import { settle, shownDuring } from '../testing/deferred';
 import { FakeBackend, sampleState } from '../testing/fake-backend';
-import { mapGameConfig } from '../wire';
+import { mapGameConfig } from '../wire-config';
 
 const HEALTH = { tagId: 24, name: 'Health', group: 'attribute' };
 const XP = { tagId: 23, name: 'XP', group: 'attribute' };

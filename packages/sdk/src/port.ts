@@ -88,6 +88,8 @@ export interface WorldApi {
 export interface GameBackend extends SessionApi, ProcessApi, WorldApi {
   /** Diagnostics and logging only. */
   readonly id: string;
+  /** The API root, without a slash at the end. For what the page loads by itself, such as the pictures of a story. */
+  readonly baseUrl: string;
   readonly clock: BackendClock;
   readonly auth: AuthPort;
 }
