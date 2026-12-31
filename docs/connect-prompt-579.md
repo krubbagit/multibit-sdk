@@ -23,11 +23,11 @@ The game: a woodcutter starts with 30 gold beside a tree, a shop and an old jour
 - `wood.buy` costs 5 gold and `wood.sell` pays 3.
 - `axe.upgrade` costs 40 gold and a sharpening stone.
 - `sawmill.build` costs 5 gold. `sawmill.produce` turns 2 wood that lie at the place into 1 lumber.
-- `oldJournal.open` gives a story item. This SDK version cannot play stories, so only show that it was found.
+- `oldJournal.open` gives a story. Play it with `playStory` of `@multibit/sdk/story`, in a 16:9 box over the page: see "Stories" in the README.
 - The navigation item `toOverlook` leads to the overlook and costs 1 gold. Nothing leads back.
 
 Build one page with: the gold count, the name of the current place, a "go to" button for every entry of `save.navs()`
-that calls `save.travel` with it, the names of the stories in `save.stories()`, the bag, what lies at the place, the shop, a button for every other action in
+that calls `save.travel` with it, a Play button for every story in `save.stories()` and `save.openStories()`, the bag, what lies at the place, the shop, a button for every other action in
 `save.available()`, and a line that says what the last action changed or why it was refused. Reloading the page must
 continue the same save. Keep the default loading of places: each one is read when the player arrives.
 

@@ -1,5 +1,6 @@
 // A 3D game from start to end, without a screen: a new guest walks through three places, picks things up, drops, mixes, repairs, uses a
 // chest, puts on an air tank, and is still there with everything after a reload. It uses only the public SDK, and counts its requests.
+// When the game has the stories below, it then plays them, up to a trip that a choice makes.
 //
 //   npm run build                          (once, in the root of this repository)
 //   npx --no-install multibit contract <id> --format json --api <url> --out contract.json
@@ -31,10 +32,19 @@
 //     Seal Breach, of the Breach           takes 2 Spray Foam, must not have Breach Sealed, gives it
 //     Pressurize, of the Air Valve         needs Breach Sealed and does not take it, must not have Cargo Pressurized, gives it
 //     Install Power Cell, of the Radio     takes 1 Power Cell, gives Radio Working
+//
+// The stories are a part of their own. A game that has none of this is played without them, and the last line says so:
+//
+//   Arrival Marker   an item that cannot be picked up. One stands Outside at 3, -4, 0, turned by 90 degrees
+//   Distress Call    a story of the Cargo Bay that plays on the first visit only. It ends with three choices: 1 Spray Foam, the next story
+//                    The Way Back, or a trip Outside
+//   The Way Back     a story that ends with a choice of a trip Outside
+//   Captain's Log    a story of Outside that plays on the first visit only. It ends with the choice of 2 Scrap
 import { readFile } from 'node:fs/promises';
 import {
-  CannotRun, PLACES, USAGE, byKind, countRequests, createStorage, isSame, isSaving, missingPieces, quietTime, readOptions, savedSoFar, sleep, withoutSecrets,
+  CannotRun, Check, PLACES, USAGE, byKind, countRequests, createStorage, isSame, isSaving, missingPieces, quietTime, readOptions, savedSoFar, sleep, withoutSecrets,
 } from './tools.mjs';
+import { MARKER, STORY_REQUESTS, STORY_STEPS, storyPieces } from './story.mjs';
 
 // ---- what is expected ----
 
@@ -122,6 +132,14 @@ function createPage({ save, layout, sdk, log }) {
       save.savePosition(fromThree(page.player, place));
     },
 
+    /** After a trip that a story made: the player stands where the marker of the new place is. */
+    arrive(spot) {
+      Object.assign(page.player, toThree(spot, here()));
+      page.route = [];
+      page.walk.reset(here());
+      save.savePosition(spot);
+    },
+
     /** Gives the place that the player has just walked into. */
     frame() {
       if (page.walk.place?.key === 'outside') page.air = Math.max(0, page.air - LEAK / FPS);
@@ -179,8 +197,10 @@ function find(save, where, key) {
 }
 const crateOf = save => save.inventory.contents(find(save, 'place', 'crate'));
 
+/** Without the marker, which is for the page and not for the player. */
 const thingsAt = save =>
   save.inventory.list('place')
+    .filter(({ key }) => key !== MARKER.key)
     .map(({ key, name, quantity, placement }) => thing(key ?? name, placement ? spotOf(placement) : null, quantity))
     .sort((a, b) => (a.key === b.key ? Number(!!a.at) - Number(!!b.at) : a.key < b.key ? -1 : 1));
 
@@ -195,17 +215,6 @@ const wornOf = save => save.slots().map(slot => ({ key: slot.key, count: slot.co
 const stateOf = save => ({ place: save.place?.key, bag: bagOf(save), worn: wornOf(save), air: airOf(save), crate: amounts(crateOf(save)), things: thingsAt(save) });
 
 // ---- the steps ----
-
-/** What a step finds wrong. It goes on after a wrong value, so that one run tells all that is wrong in a step. */
-class Check {
-  problems = [];
-  same(what, found, expected) {
-    if (!isSame(found, expected)) this.problems.push(`${what}: expected ${JSON.stringify(expected)}, found ${JSON.stringify(found)}`);
-  }
-  awarded(what, { status, reason }) {
-    this.same(what, reason ? `${status} (${reason.code}: ${reason.message})` : status, 'awarded');
-  }
-}
 
 /** Each gives in words what happened. `run` keeps what the next steps need. */
 const STEPS = [
@@ -435,7 +444,17 @@ const STEPS = [
     check.same('saved position', save.position ? spotOf(save.position) : null, STAND);
     const stands = save.position && place && run.sdk.trackPlaces(layout, undefined).step(run.sdk.toThree(save.position, place));
     check.same('the position is in', stands?.key, 'cargoBay');
+    save.on('rollback', undone => run.undone.push(undone));
+    Object.assign(run, { save, page: createPage({ save, layout, sdk: run.sdk, log: run.log }) }); // the stories go on from here
     return 'place, position, air, bag, worn tank, Crate, the dropped Scrap and the three tokens are all there';
+  }],
+];
+
+const STEPS_AFTER_STORIES = [
+  ['Walk on from there', 'nothing', async (check, { page, save }) => {
+    for (let n = 0; n < FPS; n++) check.same('walked into', page.frame()?.key, undefined); // it throws when page and game disagree
+    check.same('place', save.place?.key, 'outside');
+    return 'the page and the game agree on the place';
   }],
 ];
 
@@ -463,8 +482,10 @@ async function readContract(file, game) {
   if (contract?.contractVersion !== 1) throw new CannotRun('--contract is not a contract file of this version of the SDK.');
   if (contract.gameId !== game) throw new CannotRun(`The contract is that of game ${contract.gameId}, not of game ${game}.`);
   const missing = missingPieces(contract);
+  const stories = storyPieces(contract);
+  if (!stories.hasNone) missing.push(...stories.missing);
   if (missing.length) throw new CannotRun(missingText(missing));
-  return contract;
+  return { contract, hasStories: !stories.hasNone };
 }
 
 /** What an error says, with help for the two that are not about the game. */
@@ -475,17 +496,19 @@ function explain(e) {
 }
 
 async function play({ api, game, contract: file }, secrets, say) {
-  const contract = await readContract(file, game);
+  const { contract, hasStories } = await readContract(file, game);
+  const steps = hasStories ? [...STEPS, ...STORY_STEPS, ...STEPS_AFTER_STORIES] : STEPS;
+  const most = { ...MOST_REQUESTS, ...STORY_REQUESTS };
   const sdk = await loadSdk();
   const { log, fetchOf } = countRequests(api);
   const run = {
     sdk, log, secrets,
     /** Calls that were shown and did not happen. */
     undone: [],
-    open: (who, storage) => sdk.createClient({ contract, baseUrl: api, storage, fetch: fetchOf(who), optimistic: true, places: sdk.within(30) }),
+    open: (who, storage) => sdk.createClient({ contract, baseUrl: api, storage, fetch: fetchOf(who), optimistic: true, places: sdk.within(30), ...(hasStories && { arrivalMarker: MARKER.key }) }),
   };
   let failedAt;
-  for (const [i, [title, limit, step]] of STEPS.entries()) {
+  for (const [i, [title, limit, step]] of steps.entries()) {
     const check = new Check();
     const [from, start] = [log.length, Date.now()];
     let what = '';
@@ -498,7 +521,7 @@ async function play({ api, game, contract: file }, secrets, say) {
     }
     const sent = log.slice(from);
     const saves = sent.filter(isSaving).length;
-    if (sent.length - saves > MOST_REQUESTS[limit]) check.problems.push(`requests: expected at most ${MOST_REQUESTS[limit]} besides saving, found ${sent.length - saves}`);
+    if (sent.length - saves > most[limit]) check.problems.push(`requests: expected at most ${most[limit]} besides saving, found ${sent.length - saves}`);
     const mostSaves = 1 + Math.floor((Date.now() - start) / 2000); // the shortest pause of the SDK is 2 seconds
     if (saves > mostSaves) check.problems.push(`requests that save: expected at most ${mostSaves}, found ${saves}`);
     if (run.undone.length) check.problems.push(`taken back: expected nothing, found ${run.undone.map(({ call, reason }) => `${call} (${reason.code})`).join(', ')}`);
@@ -511,7 +534,8 @@ async function play({ api, game, contract: file }, secrets, say) {
   }
   say(`\nFrames: ${run.page?.frames ?? 0}. Requests: ${log.length} (${byKind(log)}).`);
   if (run.quiet) say(`In ${QUIET_SECONDS} quiet seconds with ${run.quiet.frames} frames: ${run.quiet.saves} requests to save, ${run.quiet.others} others.`);
-  say(failedAt ? `FAILED at step ${failedAt} of ${STEPS.length}.` : `PASSED: all ${STEPS.length} steps.`);
+  say(failedAt ? `FAILED at step ${failedAt} of ${steps.length}.` : `PASSED: all ${steps.length} steps.`);
+  if (!hasStories) say('Without stories: this game has none of those that the header of slice.mjs lists.');
   return failedAt ? 1 : 0;
 }
 

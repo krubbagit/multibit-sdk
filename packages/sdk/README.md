@@ -38,7 +38,8 @@ Browsers may call the API from `http://localhost:5173` (Vite's default port). An
 allowed on the server first.
 
 Without a build step, load `dist/multibit.global.js` with a `<script>` tag and use `MultiBit.createClient`.
-[docs/static-site-guide.md](../../docs/static-site-guide.md) walks through that for a game made of plain files. A 3D game copies `dist/coords.js` and `dist/walk.js` as well: see [3D](#3d).
+[docs/static-site-guide.md](../../docs/static-site-guide.md) walks through that for a game made of plain files. A 3D game copies `dist/coords.js` and `dist/walk.js` as well: see [3D](#3d). A game with stories
+adds `dist/story.global.js` and the player file: see [Without a bundler](#without-a-bundler).
 
 ## A small front end
 
@@ -117,7 +118,12 @@ setInterval(() => {
 | `save.run(action, { quantity, target })` | Runs an action. Returns `awarded`, `active` (it takes time) or `failed` with a `reason`. |
 | `save.navs()` | The ways out of the current place, each with a `name`, where it leads (`to`, `toName`) and a `reason` when the player cannot use it now. |
 | `save.travel(nav)` | Travels with one of them. On arrival the result has `place` and `save` shows the new place. |
+| `playStory(save, story, { mount })` | Shows a story with its choices, and what they lead to. From `@multibit/sdk/story`. See [Stories](#stories). |
 | `save.stories()` | The stories that play on arrival at the current place, in order. |
+| `save.openStories()` | The stories that the player was given or has begun, and has not finished. Makes no request. |
+| `save.storyDocument(story)` / `save.beginStory(story)` / `save.chooseStory(story, pick)` / `save.markStorySeen(story)` | For a page that draws stories itself. See [Drawing stories yourself](#drawing-stories-yourself). |
+| `save.travelTo(place)` | Takes the player to a place without a navigation item, such as the one that a story's choice leads to. See [Travel](#travel). |
+| `save.arrivalSpot(place?)` / `save.placeRead(place?)` | Where the player arrives in a place, and whether it is known what stands there. Make no request. See [Where the player arrives](#where-the-player-arrives). |
 | `save.enterPlace(place)` | 3D games: tells the game that the player has walked into another place, an entry of `layout()`. See [Walking from place to place](#walking-from-place-to-place). |
 | `save.savePosition({ x, y, z, yaw })` | Remembers where the player stands in `save.place`. `null` forgets it. See [Remembering the page's own data](#remembering-the-pages-own-data). |
 | `save.saveClientData(data)` | Remembers data of your page with the save: any JSON of up to 16 KB. `null` forgets it. |
@@ -169,8 +175,8 @@ Good to know:
 
 ## Several calls at once
 
-The SDK sends one call at a time and in the order you made them: `run`, `travel`, `enterPlace`, `pickUp`, `drop`, `put`, `take`, `move`,
-`unplace`, `equip`, `unequip`, `collect`, `endTurn`, `foeTurn` and `catchUp`. The next one is sent when the answer to the last one is in `save`. So you need not
+The SDK sends one call at a time and in the order you made them: `run`, `travel`, `enterPlace`, `travelTo`, `pickUp`, `drop`, `put`, `take`, `move`,
+`unplace`, `equip`, `unequip`, `beginStory`, `chooseStory`, `markStorySeen`, `collect`, `endTurn`, `foeTurn` and `catchUp`. The next one is sent when the answer to the last one is in `save`. So you need not
 `await` one call before you make the next, and counts are right however slow an answer is. What to know:
 
 - **A call is checked twice:** when you make it, and again at its turn. One that no longer works by then is `failed` with
@@ -190,8 +196,8 @@ The SDK sends one call at a time and in the order you made them: `run`, `travel`
 - When another save is opened, the calls that still wait throw `precondition`. Of two saves opened at the same time the
   one asked for last is opened; the other call throws `precondition`.
 
-An arrival is shown in one step: `save` stays at the old place until the new one has been read. Only `enterPlace` with
-[`optimistic`](#showing-results-at-once) shows the new place before the answer.
+An arrival is shown in one step: `save` stays at the old place until the new one has been read. Only `enterPlace` and `travelTo` with
+[`optimistic`](#showing-results-at-once) show the new place before the answer.
 
 ## Showing results at once
 
@@ -224,10 +230,10 @@ function eachSecond() {
 (`scene`, `hud` and `offline` are yours; `Item` is a type of the SDK.)
 
 **What is shown early:** what `pickUp`, `drop`, `put` and `take` move, where `drop`, `move` and `unplace` leave a thing standing, which slot `equip` and `unequip` leave a thing in, the timer of an action that takes time, what a
-`Craft` action uses up, and the place that `enterPlace` leads to. The things and timers have `pending: true` until the answer. **What is not:** what an action gives, prices, stats and their limits,
-fights and where a trip leads. They come with the answer, so to use what an action makes, `await` it. Never add your own guess.
+`Craft` action uses up, and the place that `enterPlace` or `travelTo` leads to. The things and timers have `pending: true` until the answer. **What is not:** what an action gives, prices, stats and their limits,
+fights, where a trip with `travel` leads, and what a story does. They come with the answer, so to use what an action makes, `await` it. Never add your own guess.
 
-**When a call did not happen**, `rollback` is told once, with the `call`, its `subject` (the action key or item id you gave, or the `id` of the place for `enterPlace`) and
+**When a call did not happen**, `rollback` is told once, with the `call`, its `subject` (the action key or item id you gave, or the `id` of the place for `enterPlace` and `travelTo`) and
 the `reason`. The save has been read again by then, when the server could be reached, and does not show the thing any more.
 When that changes what `save` shows, `change` follows right after, before the browser draws. A refused action that showed nothing
 early has a `rollback` and no `change`. A call that depended on the one that failed, such as the `put` of
@@ -240,9 +246,9 @@ Two codes of a `rollback` to know:
 - `place_changed`: the player is somewhere else by the turn of the call, so the thing you dropped is back in the bag, or the one you moved is where it was.
 - `unconfirmed`: an answer was lost, or the server failed while saving a move, and **it is not known whether the call happened**. Show the message and let the player look.
   Never send a `run`, `travel`, `pickUp`, `drop`, `put` or `take` again by yourself: it could happen twice. The promise is `failed` with this code, or throws an
-  error that has it as its `code`. An `enterPlace`, `equip`, `unequip`, `move` or `unplace` is safe to make again: see [Errors](#errors) for all calls.
+  error that has it as its `code`. An `enterPlace`, `travelTo`, `equip`, `unequip`, `move` or `unplace` is safe to make again: see [Errors](#errors) for all calls.
 
-**When the connection is bad**, a `run`, an `enterPlace`, an `equip`, an `unequip` or anything that moves a thing is sent again after 1, 2, 4, 8 and 16 seconds, also when the save is busy. Nothing
+**When the connection is bad**, a `run`, an `enterPlace`, a `travelTo`, an `equip`, an `unequip`, a call about a story or anything that moves a thing is sent again after 1, 2, 4, 8 and 16 seconds, also when the save is busy. Nothing
 can happen twice by that. When the server knows that a call happened but not any more what it brought, the result has `changesUnknown: true` and its lists
 are empty: say "Done" and draw from `save`. When the last attempt gets no answer either, the save is read again. If it shows that the call happened, the call
 resolves as usual and what waits goes on. If it does not show that, or cannot be read, or the player is signed out, the call throws, and those
@@ -254,8 +260,9 @@ Also good to know:
 
 - **Ids.** A new stack has an id of its own until the server gives it one. The old id keeps working in every call for as long as
   the save is open. `renamed` tells `change` which id took its place; that can be a stack that was there already.
-- **Promises** still resolve with the server's result. You may forget those of `run`, `travel`, `enterPlace`, `equip`, `unequip` and the calls that move a thing: a failure is told
-  by `rollback`. Only a mistake in the call itself, such as an unknown action or a spot without a number, is reported as unhandled. Catch the errors of the others.
+- **Promises** still resolve with the server's result. You may forget those of `run`, `travel`, `enterPlace`, `travelTo`, `equip`, `unequip` and the calls that move a thing: a failure is told
+  by `rollback`. Only a mistake in the call itself, such as an unknown action or a spot without a number, is reported as unhandled. Catch the errors of the others,
+  also of those about stories: they have no `rollback`.
 - **Timers** run from the call. The start the server gives replaces that, so a timer can jump back a little. `collect` on one that is
   still `pending` waits for its start, and is `failed` with `target_missing` when that was refused.
 - The same action on the same thing is still refused with `in_progress` while the first one waits. Different actions on one thing are not.
@@ -464,11 +471,19 @@ A game connects its places with navigation items: a signpost, a door, a path. Dr
 destination.
 
 - The result of a trip has `place` when the player arrived, `changes` for what the trip cost and gave, and `stories`
-  for the stories that came with it. This version cannot play a story; show its name.
+  for the stories that the player got with it. Those that play on arrival are in `save.stories()`. See [Stories](#stories).
 - A trip that takes time is a normal timed action: `active` first, then `save.collect`, and the player arrives then.
 - In the contract, `navs` lists every navigation item with its destination, and `places.<key>.navs` the ones a place
   shows at the start of a game. A place without `navs` could not be read (see below). An item with no position on the
   scene is left out too. Use `save.navs()` for what is really there.
+
+**Without a navigation item** there is `save.travelTo(place)`, in 2D and 3D. A story's choice of a trip needs it; `playStory` calls it for you. It takes
+any place with an `id`, or a key when a navigation item leads there or something that was read tells where it is.
+
+- The result has `place` on arrival. Being there already is `awarded`, without `place` and without a request.
+- The game decides: `failed` with `place_not_connected` when it does not let the player go there from here, and with `place_not_found` when the place is
+  gone. A place that has connections can only be reached from those; when one of the two has none, both have to be on the same map.
+- It uses no navigation item, so what one costs, needs or takes in time does not count. Do not offer it as a way around one.
 
 ## Places
 
@@ -502,9 +517,8 @@ that map; the first map is ready from the start.
 `peek` shows a visited place as the player left it, another one as it was when read ahead, and the current one as `save` shows it. Arriving
 always reads what stands there again.
 
-**Stories.** `save.stories()` lists what plays on arrival: `name`, `once` (first visit only), `loops`, `seen`, and `doc`, the
-story as the editor saved it. This version has no player for `doc`. It also does not record that a `once` story was
-shown, so remember that yourself. When stories cannot be read the list is empty, and the next visit tries again.
+**Stories** of a place are read with it, the first time: see [Stories](#stories). When they cannot be read `save.stories()` is empty, and the next visit
+tries again.
 
 **Every place in the contract.** Without a token the generator finds a place only when a navigation item leads to it, and
 names the ones it missed. With the token of any signed-in player it reads all of them:
@@ -515,6 +529,227 @@ MULTIBIT_TOKEN=... npx --no-install multibit contract <gameId> --out src/multibi
 
 A page that uses this SDK keeps its guest's token in `localStorage`, under `multibit:<API root>:<gameId>:token`. Treat it
 like a password: it is that player's session. The generator only reads with it, and never prints or saves it.
+
+## Stories
+
+A story is a scene that the designer made in MultiBit: pictures, text, voices and sound, and sometimes choices at its end. A choice gives something, goes on
+to another story, or takes the player to another place. `playStory` shows one in your page, with all that its choices lead to, and tells the game what was
+begun, chosen and seen.
+
+```ts
+import { createClient, type ActionKey, type Story } from '@multibit/sdk';
+import { playStory } from '@multibit/sdk/story';
+
+const client = createClient({ contract, arrivalMarker: 'arrivalMarker' });  // the option only when the game has such an item
+await client.players.guest();
+const save = await client.saves.latestOrNew();
+
+/** What waits to be told: what is not finished, and what plays on arrival here. */
+function waiting(): Story<typeof contract>[] {
+  const open = save.openStories();
+  const here = save.stories().filter(s => !s.loops && !(s.once && s.seen));
+  return [...open, ...here.filter(s => !open.some(o => o.resourceId === s.resourceId))];
+}
+
+async function tell(stories: readonly Story<typeof contract>[]): Promise<void> {
+  if (!stories.length) return;
+  pause(true);                                       // your own game: nobody walks, and no `enterPlace`
+  mount.hidden = false;
+  let hasTravelled = false;
+  for (const story of stories) {
+    const { changes, travel, error } = await playStory(save, story, { mount });
+    if (error) say(error.message);                   // the game goes on without the story
+    for (const { key, name, delta } of changes) {
+      if (!key || !(key in contract.stories)) say(`${delta > 0 ? '+' : ''}${delta} ${name}`);  // a next story is in there too
+    }
+    if (travel?.reason) say(travel.reason.message);  // the trip was refused: the player is where they were
+    else if (travel) {
+      if (!travel.placeRead) await save.catchUp().catch(() => undefined);  // the new place could not be read: once more
+      const spot = travel.spot ?? save.arrivalSpot() ?? { x: 0, y: 0 };
+      putPlayer(spot);
+      save.savePosition(spot);
+      hasTravelled = true;
+      break;                                         // the rest of the list was about the old place
+    }
+  }
+  mount.hidden = true;
+  pause(false);
+  if (hasTravelled) await tell(waiting());
+}
+
+async function act(action: ActionKey<typeof contract>) {
+  const result = await save.run(action);
+  await tell(result.place ? waiting() : result.stories);
+}
+
+void tell(waiting());                                // after opening a save
+```
+
+(`mount`, `pause`, `putPlayer` and `say` are yours.)
+
+**What your page does itself:**
+
+- **Give `mount` a size**, such as `width: 100%; aspect-ratio: 16 / 9`. The stories fill it. Hide it when none plays, or it lies over your game.
+- **Pause the game.** Nothing stops it for you. Make no `enterPlace` meanwhile: the player must be where the story began when a choice takes them away.
+- **After `travel`, put the player at `spot`**, tell that to `save.savePosition`, and in a game with walking call `reset(save.place)` of `trackPlaces`. See
+  [Walking from place to place](#walking-from-place-to-place). `playStory` has made the trip, but knows nothing of your player.
+- Start the first story after a click or a key: browsers keep a page silent before that.
+
+**What the outcome holds.** `playStory` waits until everything is over, and does not throw because of a story.
+
+| | |
+|---|---|
+| `ended` | `complete`, `skip` (the player ended the last story with the skip button), `aborted` (by your `signal`) or `error` |
+| `played` | The stories that were shown: the first, and each one it led to. |
+| `changes` | What the stories and their choices gave. It is in the inventory already. A next story is in there too, as a thing that the player got. |
+| `changesUnknown` | Set when an answer was lost: something was given, but not known what. Draw from `save`. |
+| `travel` | Set when a choice led to a place: `{ place, spot, placeRead, reason }`. With a `reason` the player is still where they were. |
+| `error` | `{ code, message }`. The game goes on without the story. |
+
+- `travel` tells nothing of what the trip itself gave. A story that the player got with it, or that a choice gave as a reward, is in `save.openStories()`.
+- `travel.reason.code` is `aborted` when you closed the story after such a choice and before the trip. The game has finished the story, so make the trip
+  yourself: `save.travelTo(travel.place)`.
+- Codes of `error`: `story_playing` (one plays in this `mount` already), `player_not_loaded`, `story_not_supported` (made for another player),
+  `story_not_started`, `story_failed`, `no_browser`, `story_changed` (the designer edited it meanwhile), or that of a call that failed.
+- Options: `volume` from 0 to 1, `showSkip` to show or hide the skip button, and `signal`, an `AbortSignal` that closes the story.
+- A choice that the game refuses can be made again; the console tells why.
+
+### Which story, and when
+
+| When | Play |
+|---|---|
+| After opening a save | `save.openStories()`, the ones a reload cut off, then those of `save.stories()` that the player has not seen |
+| After an arrival (the result has `place`, or the outcome has `travel`) | The same |
+| After an action | `result.stories` |
+
+`save.stories()` lists what plays on arrival at the current place, each with:
+
+- `once`: it plays on the first visit only. Skip it when it is `seen`. The SDK does not do that for you.
+- `seen`: the player has finished it. The game keeps this for stories that are `once` or were given to the player. For one that plays on every visit it
+  stays false.
+- `loops`: it repeats, as a rule in the background. Do not `await` one that repeats for ever: it ends only by `signal`. Play it in a `mount` of its
+  own, and abort it when the player leaves:
+
+  ```ts
+  const leaving = new AbortController();
+  for (const s of save.stories()) if (s.loops) void playStory(save, s, { mount: background, signal: leaving.signal });
+  ```
+
+  One `mount` shows one story at a time. A story that an action gave can repeat for ever too: then `(await save.storyDocument(s))?.meta.loopMode` is 1.
+
+A `once` story that was begun and not finished is in both `openStories()` and `stories()`. Do not play it twice: `waiting` above sees to that.
+
+### Where the player arrives
+
+A choice leads to a place, not to a spot in it. For the spot the designer puts one marker in each place that a story can lead to, and you name it:
+`createClient({ contract, arrivalMarker: 'arrivalMarker' })`. A key that is not in the contract throws at once.
+
+- **Making one:** an ordinary item of the game, such as "Arrival Marker", placed once in each of those places, with a position and a turn. It should not
+  be something the player can pick up or use up: then it is gone, or somewhere else, the next time.
+- `save.arrivalSpot()` is its `placement`: `x`, `y`, `z` and `yaw`, in the place. In a 3D game convert it with `toThree`. `travel.spot` is the same.
+- It is in `save.inventory.list('place')` and in `peek` like any other item. Do not draw it: skip its `key`.
+- **Undefined** means that there is no marker, or that the place could not be read. `save.placeRead()` tells the two apart: when it is false,
+  `await save.catchUp()` and ask again. Without a marker choose a spot of your own.
+- One marker for each place, for now. Of several the one that was placed first counts, and the console says so.
+
+It works after any arrival, also with `save.travel`.
+
+### Drawing stories yourself
+
+A page that has its own way to tell a story uses the core calls instead. They do nothing on the screen. **The order matters:**
+
+```ts
+import { storyHasChoices, type Story, type StoryPick } from '@multibit/sdk';
+
+async function tellByHand(story: Story<typeof contract>): Promise<void> {
+  const read = await save.storyDocument(story);
+  if (!read) return void (await save.markStorySeen(story));  // nobody wrote it yet
+  await save.beginStory(story);                      // 1. before the first picture
+  const pick = await draw(read.doc, read.meta);      // 2. yours: the choice that the player made, if any
+  if (!storyHasChoices(read.doc)) return void (await save.markStorySeen(story));  // 3a. played to its end
+  if (!pick) return;                                 // closed without a choice: it stays in `openStories`
+  const result = await save.chooseStory(story, pick);  // 3b. finishes the story on the server
+  if (result.status === 'failed') return say(result.reason!.message);
+  const { next, travelTo, replay, resent } = result;
+  if (next && !next.empty) return tellByHand(next);
+  if (next?.granted) await save.markStorySeen(next);  // there is nothing in it to show
+  if (travelTo && (!replay || resent)) {             // 4. the choice alone moves nobody
+    const trip = await save.travelTo(travelTo);
+    if (trip.status === 'failed') return say(trip.reason!.message);
+    // Now put the player at `save.arrivalSpot()`, as above.
+  }
+}
+
+/** The choices of a story, as `chooseStory` takes them. */
+function picksOf(doc: any): StoryPick[] {
+  const kinds = ['award', 'nextStory', 'travel'] as const;
+  return doc.layers.flatMap((layer: any, layerIndex: number) =>
+    layer.type !== 2 || ![1, 4].includes(layer.text?.actionsType ?? 1)   // 1: the player chooses. 4: it goes on by itself at its end
+      ? []
+      : (layer.actions ?? []).map((action: any, actionIndex: number) => {
+          const kind = kinds[action.kind ?? 0];
+          return { layerIndex, actionIndex, kind, targetId: kind === 'travel' ? action.locationNodeId : action.resourceLvlId };
+        }),
+  );
+}
+```
+
+(`draw` and `say` are yours. Each of these calls can throw a `BackendError`: see [Errors](#errors).)
+
+1. **`beginStory` before the first picture.** It records a `once` story of the current place. The game gives what a choice gives only for a story that
+   is recorded, so without this call the choices of such a story give nothing. It also runs the action that a story can have of its own; the result
+   has what that gave. When it is `failed`, show the story all the same. Calling it twice does no harm.
+2. **Show it,** from `doc` and `meta` of `storyDocument`. `doc` is the story as the editor saved it.
+3. **Finish it, in one of two ways.** A story with choices, or one that goes on to the next by itself, is finished by the server when `chooseStory`
+   is called. Any other is finished by `markStorySeen`. `storyHasChoices(doc)` tells which. Never call `markStorySeen` for one with choices: what
+   they give would be lost. It throws when the save has read the document.
+4. **`travelTo` after a choice that leads to a place.** `chooseStory` moves nobody.
+
+- With `replay` the story was finished before, or never recorded. Nothing is given then; `next` and `travelTo` are set all the same. `playStory` shows
+  the next story and makes no trip. With `resent` as well it was the SDK that sent the choice twice: treat it as the first time.
+- `chooseStory` is sent again by itself for about half a minute, also without `optimistic`. A choice counts once, however often it is sent.
+- `result.next` is in `result.stories` too when the player got it. Play it once.
+
+Do not mix the two ways for one story: `playStory` makes all these calls itself.
+
+### What it costs
+
+| | Requests |
+|---|---|
+| Reading a story that was read with its place, or one that its choices lead to | 0 |
+| Reading another one | 1, the first time |
+| Beginning it | 1 for a `once` story on its first time, and 1 when the story has an action of its own and is not finished; else 0 |
+| A choice | 1 |
+| Finishing a story without choices | 1 when it was recorded or given; else 0 |
+| The trip of a choice | 1, and what an arrival reads: 1, or 3 for a place that is new |
+| `openStories`, `arrivalSpot`, `placeRead` | 0 |
+
+`@multibit/sdk` is about 33.4 KB (gzip) and has none of the story player. `@multibit/sdk/story` adds 2.7 KB, and loads the player, 72 KB, with the first
+story that plays. The pictures and sounds of a story come on top. Those that MultiBit keeps are fetched through the API.
+
+### Without a bundler
+
+Copy `story.global.js`, `mb-timeline-player.js` and `THIRD-PARTY-NOTICES.md` from `dist` next to `multibit.global.js`, all from the same build:
+
+```html
+<script src="./lib/multibit.global.js"></script>
+<script src="./lib/story.global.js"></script>
+```
+
+Then call `MultiBitStory.playStory(save, story, { mount })`. The player file has to be in the same folder as `story.global.js`, under its own name: it is
+loaded from there with the first story. When that folder is on another host, the host has to allow your page (`Access-Control-Allow-Origin`).
+
+[`examples/story`](../../examples/story/README.md) is a page that does this and writes down what each call gave.
+
+### Limits of stories
+
+- **A story that plays on every visit gives nothing.** Only one that is `once`, or that was given by an action or a choice, is recorded. The choices of
+  any other give nothing, and one that leads to a place does not take the player there. A choice of a next story still shows it.
+- **No trip and no gifts on a repeat.** When the player has finished a story, playing it again shows it, and no more.
+- A trip needs a way: see `travelTo` in [Travel](#travel). Connect the places in the game, or the player stays, with a `travel.reason`.
+- A story that repeats for ever ends only by `signal`.
+- One arrival marker for each place.
+- After 12 stories in a row that went on by themselves `playStory` stops, as they could go round in a circle.
 
 ## Remembering the page's own data
 
@@ -723,6 +958,20 @@ After the first arrival on a map the SDK reads it in the background. `await save
 - After a refusal, keep that way closed for a while, with a wall or a pause: a player who holds the key against it sends a request each time.
 - **Compare `save.place` with `walk.place` in the loop,** as `frame` does, and not only in a listener. When a step is refused while other calls
   wait, or was not accepted because too many wait, no listener need be told at the moment the last call is over.
+- **During a story** stop the loop, or at least the calls in it. When a choice of the story led to another place, give the player its spot:
+
+  ```ts
+  function arrive(travel: NonNullable<StoryOutcome<typeof contract>['travel']>) {   // when it has no `reason`
+    const place = here();
+    if (!place) return;                                // newer than `layout`: open the save again
+    const spot = travel.spot ?? { x: 0, y: 0 };
+    spots.set(place.id, spot);
+    putPlayer();                                       // as above: it converts the spot, and calls `walk.reset(place)`
+    save.savePosition(spot);
+  }
+  ```
+
+  Call it with the `travel` of the outcome, when that has no `reason`. (`StoryOutcome` is a type of `@multibit/sdk/story`.)
 - Being there already is `awarded`, without a `place` in the result. Steps are sent in order and none is skipped, so walking on before an answer works.
 - A beaten player wakes with the next `enterPlace`. It can be for the place they are in: `save.enterPlace(here())` after a defeat plays its
   arrival, and the result has `place`. Without it they wake when they walk on.
@@ -754,15 +1003,19 @@ the player walks in, so give each foe an `Attack` action.
 - walking: `walk.step(player.position)`
 - breathing: the page counts the air down itself, up to `save.player?.stats?.air?.max`
 - opening a chest: `save.inventory.contents(chest)`
+- finding where the player arrives: `save.arrivalSpot()`
 
-One request for each thing the player does, a few on entering a place, and for position and page data at most one every 5 seconds, only when
+One request for each thing the player does, also for a choice in a story, a few on entering a place, and for position and page data at most one every 5 seconds, only when
 something changed.
+
+**A story** goes over the canvas, in an element of its own: stop your loop, `await playStory(save, story, { mount })`, and after its `travel` put the player
+at the `spot`. See [Stories](#stories).
 
 **A story flag is a token.** Let the action give one, and ask `save.inventory.count('radioWorking') > 0`. It is on the server, so a reload has it. Do
 not keep flags that decide something in client data: a player can change that.
 
 [`examples/slice3d`](../../examples/slice3d/slice.mjs) plays a small game from start to reload against a running engine, without a screen, and counts
-the requests. It needs a game with the content that is named at its top.
+the requests. When the game has them it also plays stories, with the core calls. It needs a game with the content that is named at its top.
 
 ## Errors
 
@@ -785,7 +1038,7 @@ its next use, so draw and look there first.
 
 - **These could happen twice, so do not make them again by yourself:** `run`, `travel`, `pickUp`, `drop`, `put`, `take`, `endTurn` and
   `foeTurn`. A `run` could be paid twice, a `pickUp` of 2 could move 4, and a `drop` could leave two things at the spot.
-- **These are safe to make again:** `enterPlace`, `equip`, `unequip`, `move`, `unplace`, `catchUp`, and `collect` for as long as the process is in `save.processes`. So go on
+- **These are safe to make again:** `enterPlace`, `travelTo`, `equip`, `unequip`, `move`, `unplace`, `beginStory`, `chooseStory`, `markStorySeen`, `catchUp`, and `collect` for as long as the process is in `save.processes`. So go on
   collecting what is due.
 
 An `unreachable`, `server` or `invalid-response` without that code comes from signing in or opening a save, or from reading the save before
@@ -793,7 +1046,7 @@ a call was sent. That can be tried again.
 
 ## Not in this version
 
-Travel by clicking a map, dressing other characters than the player's, playing stories and dialogs (you get their documents), sounds, sign-in with a
-password or a social account, merging a guest's saves into an existing account, and live updates from the server.
+A map to click on (`travelTo` goes to a place that your page names, but nothing lists the places of a 2D game), more than one arrival marker for a place,
+dressing other characters than the player's, sounds and music outside stories, sign-in with a password or a social account, merging a guest's saves into an existing account, and live updates from the server.
 
 `@multibit/sdk/rules` exports the pure rule functions behind `run` and `available`, for tools and tests.

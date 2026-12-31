@@ -167,6 +167,17 @@ export function isSame(found, expected) {
   return Array.isArray(found) === Array.isArray(expected) && Object.keys(found).length === keys.length && keys.every(key => key in found && isSame(found[key], expected[key]));
 }
 
+/** What a step finds wrong. It goes on after a wrong value, so that one run tells all that is wrong in a step. */
+export class Check {
+  problems = [];
+  same(what, found, expected) {
+    if (!isSame(found, expected)) this.problems.push(`${what}: expected ${JSON.stringify(expected)}, found ${JSON.stringify(found)}`);
+  }
+  awarded(what, { status, reason }) {
+    this.same(what, reason ? `${status} (${reason.code}: ${reason.message})` : status, 'awarded');
+  }
+}
+
 /** Storage for the SDK that lives as long as this process. What was ever put in is a secret: the login of a player. */
 export function createStorage(secrets, entries = new Map()) {
   return {

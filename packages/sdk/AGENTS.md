@@ -22,20 +22,32 @@ For AI coding agents. The README has the full example and the table of calls.
   See "Showing results at once" in the README.
 - A reason or error with code `unconfirmed` means nobody knows whether the call happened: its answer was lost, or it could not be sent, also without
   `optimistic`. Show its message and draw `save`, which is read again. Never repeat `run`, `travel`, `pickUp`, `drop`, `put`, `take`, `endTurn` or
-  `foeTurn` automatically: they could happen twice. `enterPlace`, `equip`, `unequip`, `move`, `unplace` and `catchUp` can be repeated, and `collect` while the process is in `save.processes`.
+  `foeTurn` automatically: they could happen twice. `enterPlace`, `travelTo`, `beginStory`, `chooseStory`, `markStorySeen`, `equip`, `unequip`, `move`, `unplace` and `catchUp` can be repeated, and `collect` while the process is in `save.processes`.
 - While `save.processes` is not empty, draw every second. Collect a process with `due && !needsCollect` at once,
   and give the player a button when `due && needsCollect`.
 - To move the player, draw a button for each entry of `save.navs()` and call `save.travel(entry)`; for walking in 3D see below. Never make up a
   destination. When the result has `place`, draw the whole screen again: the place and its items are new.
 - Places load when the player arrives. Leave `places` in `createClient` at its default unless the user wants places read
   ahead; then use `'neighbors'`, in 3D `within(30)` of `@multibit/sdk/walk`, and `'all'` only for a small game. `save.peek(place)` can be undefined: handle that.
-- After an arrival, show `save.stories()` (names; there is no player for `doc`). Skip one with `once` that has been shown.
+- Stories: play them with `playStory(save, story, { mount })` of `@multibit/sdk/story`. Never write a story player of your own, show the text of `doc`, or make
+  buttons for choices, unless the user asks for a page that draws stories itself. Copy the example of "Stories" in the README.
+  - Which: after opening a save and after each arrival `save.openStories()`, then those of `save.stories()` without the ones that are `once` and `seen`; after an
+    action `result.stories`. Never one twice in a row: a story can be in two of these lists. Never `await` one with `loops`: end it with `signal`.
+  - Give `mount` a size, hide it when nothing plays, and pause the game meanwhile: no `enterPlace` and no other calls.
+  - After an outcome with `travel` and no `travel.reason`: put the player at `travel.spot`, `save.savePosition(spot)`, and `walk.reset(save.place)` where
+    `trackPlaces` is used. `playStory` made the trip already: do not call `travelTo`. With a `reason` show its message; the player did not move.
+  - Do not call `beginStory`, `chooseStory` or `markStorySeen` beside `playStory`. Only for a page that draws stories itself, and then in this order: `storyDocument`,
+    `beginStory` before the first picture (else the choices of a `once` story give nothing), then `chooseStory` when `storyHasChoices(doc)`, else `markStorySeen` at
+    the end, and `travelTo` when the result has it and no `replay`, or has `resent`.
+  - A story that plays on every visit gives nothing by its choices, and a repeat neither. That is a rule of the game: do not make up for it, tell the user.
+  - The arrival marker is one item of the game in each place that a story leads to. Pass its key as `arrivalMarker` to `createClient` only when the contract has it.
+    Do not draw it or offer it to the player. When there is none, choose a spot, and tell the user how to add one.
 - Without `optimistic`, disable buttons while a call is running. The same action twice at once is refused (`in_progress`), so for a stream of
   events keep a list and send one `save.run` at a time; `quantity` cannot batch them (it is capped by what the target holds).
 - After a `failed` result with code `nothing_done`, call `save.catchUp()` and draw: the page's numbers were stale.
 - The same after a move the server refused (such as `none_left`: another tab took it). With `optimistic` the save has been read again already.
 - Show prices and rewards from the contract's `inputs` and `outputs`, not from numbers typed into the code.
-- A game without a bundler: see `docs/static-site-guide.md` in the repository (one script file, a JSON contract).
+- A game without a bundler: see `docs/static-site-guide.md` in the repository (one script file, a JSON contract; three more files for stories).
 - Read `save.inventory.list('place')` as well as the bag: actions can leave things at the place.
 - For each `inventory.list('place')` item with `canPickUp`, draw a Pick up button (`save.pickUp(item)`); `save.drop(item)` for bag items
   with `canDrop`. Many games leave a needed tool lying at the start place: without the button the player can get stuck.
@@ -66,5 +78,5 @@ For AI coding agents. The README has the full example and the table of calls.
 - The SDK sends one call at a time, in order, so a "take all" button can start every `take` at once. `await` a call only when the next one
   needs what it brings, and catch the errors of each. Show all of `changes`: a move can set off a reward.
   `at: 'place'` is not always the current place. With `changesUnknown` it happened, but nobody knows what it brought: draw `save`.
-- Not available: travel by map, equipping companions, playing stories (you get names and raw documents), sounds, password or social sign-in. Do not fake them; tell the user.
+- Not available: a list of the places of a 2D game for a map, equipping companions, sounds outside stories, more than one arrival marker for a place, password or social sign-in. Do not fake them; tell the user.
 - Develop on `http://localhost:5173`. Other addresses are blocked by the API until the server allows them.

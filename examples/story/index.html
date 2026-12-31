@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MultiBit SDK: stories</title>
+    <link rel="icon" href="data:," />
+    <style>
+      body { font: 16px/1.5 system-ui, sans-serif; max-width: 60rem; margin: 1rem auto; padding: 0 1rem; }
+      button { font: inherit; margin: 0.2rem; min-height: 44px; }
+      ul { margin: 0; padding-left: 1.2rem; }
+      /* The story fills this box, so the page has to give it a size. */
+      #story { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #111; }
+      #story[hidden] { display: none; }
+      #log { font-size: 12px; max-height: 24rem; overflow: auto; background: #f4f4f4; padding: 0.5rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+    </style>
+  </head>
+  <body>
+    <h1 id="title">Loading</h1>
+    <p id="message" role="status"></p>
+    <div id="story" hidden></div>
+    <button id="close" hidden>Close the story</button>
+    <main id="game">
+      <h2 id="place"></h2>
+      <div id="navs"></div>
+      <h2>Stories here</h2>
+      <ul id="stories"></ul>
+      <h2>Stories not finished</h2>
+      <ul id="open"></ul>
+      <h2>Actions</h2>
+      <div id="actions"></div>
+      <h2>Bag</h2>
+      <ul id="bag"></ul>
+      <button id="reset">Start over</button>
+    </main>
+    <h2>Log</h2>
+    <pre id="log"></pre>
+    <script src="./lib/multibit.global.js"></script>
+    <script src="./lib/story.global.js"></script>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

@@ -4,8 +4,9 @@ Build your own front end for a MultiBit game. **Preview: anything may change.**
 
 - `packages/sdk`: the SDK, the contract generator and their [README](packages/sdk/README.md)
 - `examples/vanilla`: a front end in one HTML page and one script
-- `examples/slice3d`: a 3D game played from start to reload by a script, without a screen; it needs a game with the content named at its top
-- `docs/static-site-guide.md`: adding MultiBit rules to a game that is plain files, without npm: get the one-file build, make the contract, guest saves, a request queue, refusals
+- `examples/slice3d`: a 3D game played from start to reload by a script, without a screen; it needs a game with the content named at its top, and plays stories when that game has them
+- `examples/story`: a page that plays the stories of a game, with their choices, and writes down what each call gave ([README](examples/story/README.md))
+- `docs/static-site-guide.md`: adding MultiBit rules to a game that is plain files, without npm: get the one-file build, make the contract, guest saves, stories, a request queue, refusals
 - `docs/connect-prompt-4612.md`: a prompt that has an AI agent build a front end for Tide Market, a small game made for trying the SDK (`docs/connect-prompt-579.md` is the same for a second game)
 
 ```sh
