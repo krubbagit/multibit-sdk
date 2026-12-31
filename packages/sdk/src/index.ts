@@ -12,6 +12,7 @@ export type {
   FoeMove,
   Item,
   Nav,
+  NextStory,
   Place,
   PlaceLayout,
   PlacePreview,
@@ -27,8 +28,11 @@ export type {
   Stat,
   StatChange,
   Story,
+  StoryChoiceResult,
+  StoryPick,
   Where,
 } from './save';
+export { storyHasChoices } from './story-doc';
 export type { StorageAdapter } from './storage';
 export type * from './contract/types';
 export type { NewGameOptions, StoryDoc, StoryMeta } from './domain';

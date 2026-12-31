@@ -1,6 +1,6 @@
 // Wire -> domain mapping for maps, their places and the stories told there.
 
-import type { LocationStory, PlaceNode, PlaceScene, StoryDoc, StoryMeta } from './domain';
+import type { LocationStory, PlaceNode, PlaceScene, StoryChoiceAnswer, StoryChoiceRequest, StoryDoc, StoryMeta } from './domain';
 import { BackendError } from './errors';
 import { PLAY_TIMEOUT_MS, type RemoteHttp } from './http';
 import { mapInventory, mapPosition } from './wire';
@@ -51,6 +51,30 @@ export async function readStory(http: RemoteHttp, resourceId: number): Promise<S
     if (e instanceof BackendError && e.code === 'story_not_found') return undefined;
     throw e;
   }
+}
+
+/** The server has no code for a story that was edited while it was shown, only this text. */
+const STORY_CHANGED = /^This story changed/;
+
+export async function sendStoryChoice(http: RemoteHttp, body: StoryChoiceRequest): Promise<StoryChoiceAnswer> {
+  let raw: unknown;
+  try {
+    raw = await http.sendRequired<unknown>({ method: 'POST', path: '/StoryChoices/choose', body, timeoutMs: PLAY_TIMEOUT_MS });
+  } catch (e) {
+    if (!(e instanceof BackendError) || e.kind !== 'rejected' || e.code || !STORY_CHANGED.test(e.message)) throw e;
+    throw new BackendError('rejected', e.message, { status: e.status, code: 'story_changed' });
+  }
+  if (!isWire(raw)) throw new BackendError('invalid-response', 'The API returned an invalid story choice.');
+  const { nextStory: next } = raw;
+  return compact({
+    awarded: raw.awarded === true,
+    replay: raw.replay === true,
+    changes: list(raw.inventories).map(row => compact({ ...mapInventory(row), leveledUpTo: optNum((row as Wire).leveledUpTo) })),
+    next: isWire(next)
+      ? compact({ resourceId: num(next.resourceId), inventoryGuid: optStr(next.inventoryGuid), layerCount: optNum(next.layerCount) })
+      : undefined,
+    travelNodeId: optNum(raw.travelNodeId),
+  });
 }
 
 const mapStory = (s: Wire): StoryDoc => ({ resourceId: num(s.resourceId), doc: parse(s.doc), meta: mapStoryMeta(s) });

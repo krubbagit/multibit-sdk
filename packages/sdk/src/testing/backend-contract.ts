@@ -21,6 +21,8 @@ export const PORT_METHODS = [
   'setSlot',
   'storiesForLocation',
   'story',
+  'addOnceStory',
+  'chooseStory',
   'locationStories',
   'mapsOfGame',
   'mapOfNode',

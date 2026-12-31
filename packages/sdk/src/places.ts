@@ -187,6 +187,11 @@ export class Places {
     }));
   }
 
+  /** A place on a map that was read. */
+  node(id: number): PlaceNode | undefined {
+    return this.nodes.get(id) ?? this.list?.find(n => n.nodeId === id);
+  }
+
   /** The row of a place, when the save had one as its map was read. */
   rowOf(node: number): Inventory | undefined {
     return this.nodes.get(node)?.inventory;

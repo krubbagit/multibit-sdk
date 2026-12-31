@@ -14,6 +14,8 @@ import type {
   PlaceScene,
   Process,
   StartProcessRequest,
+  StoryChoiceAnswer,
+  StoryChoiceRequest,
   StoryDoc,
 } from '../domain';
 import type { RefusedItems } from '../item-keeper';
@@ -74,6 +76,8 @@ export interface FakeBackendHandlers {
   setSlot(item: Inventory, slotTagId: number | undefined): Promise<Inventory[]>;
   storiesForLocation(locationInvGuid: Guid): Promise<StoryDoc[]>;
   story(resourceId: number): Promise<StoryDoc | undefined>;
+  addOnceStory(playerInvGuid: Guid, resourceLevelId: number): Promise<Inventory>;
+  chooseStory(request: StoryChoiceRequest): Promise<StoryChoiceAnswer>;
   locationStories(locationInvGuid: Guid): Promise<LocationStory[]>;
   mapsOfGame(gameConfigId: number): Promise<number[]>;
   mapOfNode(gameConfigId: number, nodeId: number): Promise<number>;
@@ -133,6 +137,12 @@ export class FakeBackend implements GameBackend {
       },
       storiesForLocation: async () => [],
       story: async () => undefined,
+      addOnceStory: async () => {
+        throw new Error('FakeBackend: no addOnceStory handler scripted');
+      },
+      chooseStory: async () => {
+        throw new Error('FakeBackend: no chooseStory handler scripted');
+      },
       locationStories: async () => [],
       mapsOfGame: async () => [],
       mapOfNode: async () => {
@@ -211,6 +221,14 @@ export class FakeBackend implements GameBackend {
   story(resourceId: number): Promise<StoryDoc | undefined> {
     this.record('story', [resourceId]);
     return this.handlers.story(resourceId);
+  }
+  addOnceStory(playerInvGuid: Guid, resourceLevelId: number): Promise<Inventory> {
+    this.record('addOnceStory', [playerInvGuid, resourceLevelId]);
+    return this.handlers.addOnceStory(playerInvGuid, resourceLevelId);
+  }
+  chooseStory(request: StoryChoiceRequest): Promise<StoryChoiceAnswer> {
+    this.record('chooseStory', [request]);
+    return this.handlers.chooseStory(request);
   }
   locationStories(locationInvGuid: Guid): Promise<LocationStory[]> {
     this.record('locationStories', [locationInvGuid]);

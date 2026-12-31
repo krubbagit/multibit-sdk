@@ -14,6 +14,8 @@ import type {
   PlaceScene,
   Process,
   StartProcessRequest,
+  StoryChoiceAnswer,
+  StoryChoiceRequest,
   StoryDoc,
 } from './domain';
 import type { RefusedItems } from './item-keeper';
@@ -68,6 +70,13 @@ export interface WorldApi {
   storiesForLocation(locationInvGuid: Guid): Promise<StoryDoc[]>;
   /** One story by the id of its component, or undefined when it has none. */
   story(resourceId: number): Promise<StoryDoc | undefined>;
+  /**
+   * Records that the player has begun a story that plays on the first arrival at a place, and gives its row. One that was
+   * recorded before is answered with the row there is, so sending it twice does no harm.
+   */
+  addOnceStory(playerInvGuid: Guid, resourceLevelId: number): Promise<Inventory>;
+  /** Settles a choice in a story. A repeat gives nothing and tells the same next story or place. */
+  chooseStory(request: StoryChoiceRequest): Promise<StoryChoiceAnswer>;
   /** Which stories play on arrival, in order. */
   locationStories(locationInvGuid: Guid): Promise<LocationStory[]>;
   mapsOfGame(gameConfigId: number): Promise<number[]>;

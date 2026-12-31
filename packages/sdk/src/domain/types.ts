@@ -243,6 +243,29 @@ export interface LocationStory {
   loops: boolean;
 }
 
+/** A choice the player made in a story. The server gives what the stored story says there; the rest only has to match it. */
+export interface StoryChoiceRequest {
+  storyResourceId: number;
+  layerIndex: number;
+  actionIndex: number;
+  /** 0 gives something, 1 goes on to another story, 2 leads to another place. */
+  kind: 0 | 1 | 2;
+  /** Id of a level of a component for kind 0 and 1, of a place on the map for 2. */
+  targetId: number;
+}
+
+export interface StoryChoiceAnswer {
+  /** It finished a story that was open, and so gave what the choice gives. */
+  awarded: boolean;
+  /** There was no open story to finish, as when the same choice was sent before. */
+  replay: boolean;
+  /** Every row of the player that changed, as it is now. They have no `qtyChg`: the server gives it for some of them only. */
+  changes: InventoryChange[];
+  /** The next story; without `inventoryGuid` the player did not get it. No `layerCount` when nobody wrote it. */
+  next?: { resourceId: number; inventoryGuid?: Guid; layerCount?: number };
+  travelNodeId?: number;
+}
+
 export interface GameState {
   gameStateId: number;
   gameConfigId: number;

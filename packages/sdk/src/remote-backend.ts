@@ -13,6 +13,8 @@ import type {
   PlaceScene,
   Process,
   StartProcessRequest,
+  StoryChoiceAnswer,
+  StoryChoiceRequest,
   StoryDoc,
 } from './domain';
 import { BackendError } from './errors';
@@ -37,7 +39,7 @@ import {
   toWireStart,
   wireProcessesIn,
 } from './wire';
-import { mapIdOf, mapScene, readLocationStories, readMapIds, readNodes, readStory, readStoryDocs } from './wire-places';
+import { mapIdOf, mapScene, readLocationStories, readMapIds, readNodes, readStory, readStoryDocs, sendStoryChoice } from './wire-places';
 
 export interface RemoteBackendOptions {
   baseUrl: string;
@@ -241,6 +243,17 @@ export class RemoteBackend implements GameBackend {
   async story(resourceId: number): Promise<StoryDoc | undefined> {
     this.requireIdentity();
     return readStory(this.http, resourceId);
+  }
+
+  async addOnceStory(playerInvGuid: Guid, resourceLevelId: number): Promise<Inventory> {
+    this.requireIdentity();
+    const path = `/Inventories/add/${encodeURIComponent(playerInvGuid)}/${resourceLevelId}/1`;
+    return mapInventory(await this.http.sendRequired<unknown>({ method: 'POST', path, body: {}, timeoutMs: PLAY_TIMEOUT_MS }));
+  }
+
+  async chooseStory(request: StoryChoiceRequest): Promise<StoryChoiceAnswer> {
+    this.requireIdentity();
+    return sendStoryChoice(this.http, request);
   }
 
   async locationStories(locationInvGuid: Guid): Promise<LocationStory[]> {

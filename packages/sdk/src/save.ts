@@ -2,7 +2,7 @@
 
 import type { ActionKey, GameContract, NavKey, PlaceKey, ResourceKey, SlotKey, StatKey, StoryKey } from './contract/types';
 import { EntityStatus, NULL_GUID, ProcessType, ResourceType, SpecType, WorkflowType, classifyProcess, newGuid } from './domain';
-import type { GameConfig, GameState, Guid, Inventory, InventoryChange, PlaceNode, Process, ResourceTagDef, SavedPosition, StoryDoc, WorkflowDef } from './domain';
+import type { GameConfig, GameState, Guid, Inventory, InventoryChange, PlaceNode, Process, ResourceTagDef, SavedPosition, StoryChoiceAnswer, StoryDoc, WorkflowDef } from './domain';
 import { NOT_CARRIED, canEquip, planEquip, planUnequip, predictSlot, slotsOf, wornIn, type ReadySlot } from './equipment';
 import { BackendError, type BackendErrorKind } from './errors';
 import { createItemKeeper } from './item-keeper';
@@ -22,6 +22,7 @@ import { requirementLines } from './rules/requirement-message';
 import { effectiveTags, missingRequirements, specParentInvGuid } from './rules/requirements';
 import { isLive } from './rules/view';
 import { buildStartRequest } from './start-request';
+import { storyHasChoices } from './story-doc';
 import { SaveStore, collectChanges, looksSame, placeAfter, type Snapshot } from './state/store';
 import { isMovable, isUsableChest, isWithin, planTransfer, transferRefusal, withoutOtherSide, type ReadyTransfer, type TransferKind, type TransferOrder } from './transfers';
 import { compact } from './wire-util';
@@ -142,6 +143,8 @@ export interface StatChange<C extends GameContract> {
  * `SlotFull`, `quantity_out_of_range`, ...) or `rejected`. Moving something (`pickUp`, `drop`, `put`, `take`, `move`, `unplace`) can also give
  * `not_movable`, `no_space`, `container_not_empty`, `none_left`, `destination_not_found` and `transfer_failed`. `equip` and
  * `unequip` can give `no_such_slot`, `item_does_not_fit`, `slot_full`, `already_equipped`, `not_equipped` and `equip_refused`.
+ * `chooseStory` can give `story_changed` (it was edited since it was read: end it, and read it again after a reload), and
+ * `markStorySeen` can give `story_not_finished`.
  * With `optimistic` there are `not_sent` (a call before it did not get through) and `queue_full` (50 calls wait). A newer
  * server can send codes that are not listed here.
  */
@@ -225,6 +228,45 @@ export interface ActionResult<C extends GameContract> {
   readonly message?: string;
   /** It happened, but an answer was lost and the server does not know any more what it brought. Draw from `save`. */
   readonly changesUnknown?: true;
+}
+
+/** A choice in a story: which one of its document, and what the page saw there. The server checks that it is still the same. */
+export interface StoryPick {
+  /** Position in the document's `layers`. */
+  readonly layerIndex: number;
+  /** Position in the `actions` of that layer. */
+  readonly actionIndex: number;
+  /** What the choice does: gives something, goes on to another story, or leads to another place. */
+  readonly kind: 'award' | 'nextStory' | 'travel';
+  /** The action's `resourceLvlId`; for `travel` its `locationNodeId`. */
+  readonly targetId: number;
+}
+
+/** The story that a choice goes on to. */
+export interface NextStory<C extends GameContract> extends Story<C> {
+  /** There is nothing in it to show. When it is `granted`, finish it with `markStorySeen`. */
+  readonly empty: boolean;
+  /** The player got it, so what it gives counts. Not so on a repeat, and when they have seen it as often as the game allows. */
+  readonly granted: boolean;
+}
+
+export interface StoryChoiceResult<C extends GameContract> extends ActionResult<C> {
+  /** This choice finished the story, and gave what it gives. False when the story was not open: then `replay` is set. */
+  readonly awarded: boolean;
+  /** The story was not open: it was finished before, or never given. Nothing was given now; `next` and `travelTo` are set. */
+  readonly replay: boolean;
+  /**
+   * Set with `replay` when an answer was lost and this one is to the SDK's own repeat: the choice did count, the first time.
+   * Treat it as one that was not made before. `changes` are not known then.
+   */
+  readonly resent?: true;
+  /** Also in `stories` when the player got it: do not play it twice. */
+  readonly next?: NextStory<C>;
+  /**
+   * Where the choice leads. The player has not moved. Always has its `id`; `key` is undefined and `name` can be empty when
+   * the save has read nothing about that place.
+   */
+  readonly travelTo?: Place<C>;
 }
 
 /** One foe's move in `save.foeTurn()`. */
@@ -343,6 +385,8 @@ const REASONS = new Map<string, Reason>([
   ['process_failed', { code: 'process_failed', message: 'This was started and went wrong. See what you have now.' }],
 ]);
 const UNCONFIRMED: Reason = { code: 'unconfirmed', message: 'The connection was lost, so it is not known whether this happened.' };
+const NOT_FINISHED: Reason = { code: 'story_not_finished', message: 'The game did not take this story as finished.' };
+const PICK_KINDS: readonly unknown[] = ['award', 'nextStory', 'travel'] satisfies StoryPick['kind'][]; // in the server's order
 /** Reasons that tell how a call ended, also when it was a repeat that got the answer. */
 const SETTLED: readonly unknown[] = ['nothing_done', 'cancelled', 'process_failed'];
 
@@ -370,6 +414,8 @@ export class Save<C extends GameContract> {
   private readonly keyOfLevel = new Map<number, ResourceKey<C>>();
   private readonly keyOfWorkflow = new Map<Guid, ActionKey<C>>();
   private readonly collecting = new Map<Guid, Promise<ActionResult<C>>>();
+  /** Rows of stories whose own action was started. */
+  private readonly begun = new Set<Guid>();
   /** Processes the server said are not done yet: when to ask again. */
   private readonly retries = new Map<Guid, { attempts: number; atMs: number }>();
   /** An answer was lost, so what we know may be behind the server. */
@@ -534,12 +580,188 @@ export class Save<C extends GameContract> {
    * so play these after opening a save. A story is listed once, however many of it the player has. Makes no request.
    */
   openStories(): Story<C>[] {
-    const { shown } = this.store;
-    const open = shown.rows(
-      i => i.rscType === ResourceType.Lore && i.parentInvGuid === shown.playerCharInvGuid && i.status === EntityStatus.Active && i.quantity > 0,
-    );
+    const open = this.openIn(this.store.shown);
     const ids = open.map(i => this.resourceOf(i));
     return open.filter((_, n) => ids.indexOf(ids[n]) === n).map(i => this.story(this.resourceOf(i), this.nameOf(i)));
+  }
+
+  private openIn(at: Snapshot, resourceId?: number): Inventory[] {
+    return at.rows(
+      i =>
+        i.rscType === ResourceType.Lore && i.parentInvGuid === at.playerCharInvGuid && i.status === EntityStatus.Active && i.quantity > 0 &&
+        (resourceId === undefined || this.resourceOf(i) === resourceId),
+    );
+  }
+
+  /**
+   * Tells the game that a story begins. Call it before the story is shown: one that plays on the first visit is recorded with
+   * it, and without that its choices give nothing. Then it is in `openStories` until it is finished. A story can have an
+   * action of its own, which runs once when it begins: the result has what that did. When the result is `failed` the story can
+   * be shown all the same.
+   * Makes one request for a `once` story of the current place that the player does not have, and one for the action, when the
+   * story is open. Else none, as for a story that is played again. Safe to call twice.
+   * A story of the place that is not `once` is never open, so its choices give nothing: a rule of the game. What the
+   * recording sets off in the game by itself is not in the answer, and shows when the save is read again.
+   */
+  beginStory(story: Pick<Story<C>, 'resourceId'>): Promise<ActionResult<C>> {
+    const { resourceId } = story;
+    const guid = newGuid();
+    const { index, shown } = this.store;
+    const isOnce = !!this.places.arrivalStories.get(shown.locationInvGuid ?? '')?.some(s => s.resourceId === resourceId && s.once);
+    const levelId = index.resource(resourceId)?.levels[0]?.resourceLevelId;
+    return this.submit(() => ({
+      send: async () => {
+        const { confirmed } = this.store;
+        const has = confirmed.rows(i => i.parentInvGuid === confirmed.playerCharInvGuid && this.resourceOf(i) === resourceId).length > 0;
+        if (isOnce && !has && levelId !== undefined) {
+          const added = await this.deliver(
+            () => this.backend.addOnceStory(confirmed.playerCharInvGuid, levelId),
+            async row => (this.store.applyRows([row]), done),
+          );
+          if (added.status === 'failed') return added;
+        }
+        return this.runOwn(resourceId, guid);
+      },
+      apply: (result: ActionResult<C>) => result,
+    }));
+  }
+
+  /** Runs the action of an open story, if it has one: once for its row, for as long as the save is open. */
+  private async runOwn(resourceId: number, guid: Guid): Promise<ActionResult<C>> {
+    const { index, confirmed } = this.store;
+    const row = this.openIn(confirmed, resourceId)[0];
+    const workflow = index.level(row?.resourceLevelId ?? -1)?.workflows.find(
+      w => w.workflowType === WorkflowType.PlayStory && w.status !== EntityStatus.Deleted,
+    );
+    if (!row || !workflow || this.begun.has(row.inventoryGuid)) return done;
+    const step = this.planRun(workflow, row.inventoryGuid, 1, confirmed, guid, this.backend.clock.now());
+    if ('code' in step) return failed(step);
+    this.assertOpen();
+    this.begun.add(row.inventoryGuid);
+    // One that may have happened must not happen again, also when that is not known.
+    const over = (code: string | undefined): unknown => code !== UNCONFIRMED.code && this.begun.delete(row.inventoryGuid);
+    try {
+      const result = await step.send().then(
+        answer => step.apply(answer),
+        (e: unknown) => step.failed?.(e) ?? Promise.reject(e),
+      );
+      if (result.status === 'failed') over(result.reason?.code);
+      return result;
+    } catch (e) {
+      over((e as BackendError).code);
+      throw e;
+    }
+  }
+
+  /**
+   * Settles a choice that the player made in a story, which finishes the story. The result has what the choice gave, the story
+   * it goes on to, or the place it leads to; the player is not moved. A refusal is a result with `status: 'failed'`.
+   * One request. It is sent again when it does not get through, also without `optimistic`, for up to half a minute and the
+   * time the attempts take: a choice counts once however often it is sent. Only when the repeat finds that the first one
+   * counted, the save is read again. It is never shown ahead of the answer.
+   */
+  chooseStory(story: Pick<Story<C>, 'resourceId'>, pick: StoryPick): Promise<StoryChoiceResult<C>> {
+    return attempt(() => {
+      const { layerIndex, actionIndex, targetId } = pick;
+      const kind = PICK_KINDS.indexOf(pick.kind) as 0 | 1 | 2 | -1;
+      if (kind < 0 || ![layerIndex, actionIndex, targetId].every(n => Number.isInteger(n) && n >= 0)) {
+        throw new BackendError('precondition', 'This is not a choice of a story.');
+      }
+      const request = { storyResourceId: story.resourceId, layerIndex, actionIndex, kind: kind as 0 | 1 | 2, targetId };
+      return this.submit(() => ({
+        send: () => this.deliver(() => this.backend.chooseStory(request), (answer, again) => this.settled(request.storyResourceId, answer, again), true),
+        apply: (result: ActionResult<C>) => result,
+      })).then(result => ({ awarded: false, replay: false, ...result }));
+    });
+  }
+
+  /** `again` when an earlier attempt may have counted. */
+  private async settled(resourceId: number, answer: StoryChoiceAnswer, again: boolean): Promise<StoryChoiceResult<C>> {
+    const { replay, next, travelNodeId } = answer;
+    const before = this.store.confirmed;
+    const place = before.locationInvGuid;
+    const open = this.openIn(before, resourceId);
+    const isOpen = ({ inventoryGuid }: Inventory): boolean => this.store.confirmed.row(inventoryGuid)?.status === EntityStatus.Active;
+    const rows = withAmounts(answer.changes, before);
+    this.store.applyRows(rows);
+    await this.followPlayer(place);
+    // A repeat is told the same as somebody who makes the choice anew. Only a story that was open can have been finished.
+    let resent = replay && again && open.length > 0;
+    if (resent) {
+      await this.readAgain();
+      resent = this.stale || !open.some(isOpen);
+    } else if (replay && open.length > 0) {
+      this.stale = true; // it was finished somewhere else
+    }
+    const arrived = this.placeOf(this.movedFrom(place), this.store.confirmed);
+    return {
+      status: 'awarded',
+      quantity: 1,
+      ...this.gains(rows, place ?? ''),
+      ...(arrived ? { place: arrived } : {}),
+      awarded: answer.awarded || resent,
+      replay,
+      ...(resent ? { resent: true, changesUnknown: true } : {}),
+      ...(next && {
+        next: {
+          ...this.story(next.resourceId, this.store.index.resource(next.resourceId)?.name ?? ''),
+          empty: !next.layerCount,
+          granted: !!next.inventoryGuid || (resent && this.openIn(this.store.confirmed, next.resourceId).length > 0),
+        },
+      }),
+      ...(travelNodeId === undefined ? {} : { travelTo: this.placeAt(travelNodeId) }),
+    };
+  }
+
+  /** A place by its node, with what is known of it. */
+  private placeAt(nodeId: number): Place<C> {
+    const { index, confirmed } = this.store;
+    const { places } = this;
+    const node = places.node(nodeId);
+    const row = confirmed.items.find(i => i.nodeId === nodeId) ?? node?.inventory;
+    const resourceId = node?.resourceId ?? places.scenes.get(nodeId)?.resourceId ?? -1;
+    return {
+      id: String(nodeId),
+      key: (row ? this.keyOfLevel.get(row.resourceLevelId) : this.keyOfResource.get(resourceId)) as string as PlaceKey<C> | undefined,
+      name: places.names.get(nodeId) || (row ? this.nameOf(row) : index.resource(resourceId)?.name) || '',
+    };
+  }
+
+  /**
+   * Finishes a story that was played to its end: it is `seen` then, and not in `openStories` any more. One request for each
+   * open one the player has, which is mostly one, and none when there is none. Safe to call twice.
+   * Not for a story with choices, or one that goes on to another by itself: the server finishes those through `chooseStory`,
+   * and finishing one here would lose what its choices give. When the save has read the document, such a call is refused with
+   * an error; it does not read it for that, so check with `storyHasChoices` when in doubt.
+   */
+  markStorySeen(story: Pick<Story<C>, 'resourceId'>): Promise<ActionResult<C>> {
+    return attempt(() => {
+      const { resourceId } = story;
+      if (storyHasChoices(this.places.docs.get(resourceId)?.doc)) {
+        throw new BackendError('precondition', 'This story has choices, so only `chooseStory` finishes it.');
+      }
+      return this.submit(() => ({
+        send: async () => {
+          let result: ActionResult<C> = done;
+          for (const { inventoryGuid } of this.openIn(this.store.confirmed, resourceId)) {
+            const row = this.store.confirmed.row(inventoryGuid);
+            if (row?.status !== EntityStatus.Active) continue; // the save was read again meanwhile
+            this.assertOpen();
+            const one = await this.deliver(
+              () => this.backend.setSlot({ ...row, status: EntityStatus.Completed }, row.slotTagId),
+              async rows => {
+                this.store.applyRows(rows);
+                // The server answers with the row as it is, also when it did not take the change.
+                return rows.some(r => r.inventoryGuid === inventoryGuid && r.status === EntityStatus.Completed) ? done : failed(NOT_FINISHED);
+              },
+            );
+            if (one.status === 'failed') result = one;
+          }
+          return result;
+        },
+        apply: (result: ActionResult<C>) => result,
+      }));
+    });
   }
 
   /**
@@ -1077,11 +1299,36 @@ export class Save<C extends GameContract> {
     }
   }
 
+  /**
+   * Sends what does no harm when it is sent twice, and again after a passing error when it `insists`. `apply` is told whether
+   * an earlier attempt may have happened. A refusal is a result.
+   */
+  private async deliver<A>(send: () => Promise<A>, apply: (answer: A, again: boolean) => Promise<ActionResult<C>>, insists = this.optimistic): Promise<ActionResult<C>> {
+    for (let n = 0, unsure = false; ; n++) {
+      let answer: A;
+      try {
+        answer = await send();
+      } catch (e) {
+        unsure ||= isLost(e);
+        try {
+          await this.pause(e, n, insists);
+        } catch (last) {
+          if (!unsure || isLost(last)) return this.refusedOrThrow(last);
+          await this.readAgain();
+          if (isRefusal(last) && !isPassing(last)) return failed(reasonOf(last));
+          throw last instanceof BackendError ? unconfirmed(last.kind, last.status) : last;
+        }
+        continue;
+      }
+      return apply(answer, unsure);
+    }
+  }
+
   /** Waits before the next attempt, or throws when there is none. Then what waits behind it will not get through either. */
-  private async pause(e: unknown, n: number): Promise<void> {
-    if (!this.optimistic) throw e;
+  private async pause(e: unknown, n: number, insists = this.optimistic): Promise<void> {
+    if (!insists) throw e;
     if (n === MAX_REPEATS || !isPassing(e)) {
-      if (isPassing(e) || (e as BackendError).kind === 'auth') this.queue.giveUp();
+      if (this.optimistic && (isPassing(e) || (e as BackendError).kind === 'auth')) this.queue.giveUp();
       throw e;
     }
     await new Promise(resolve => setTimeout(resolve, RETRY_MS * 2 ** n));
@@ -1497,7 +1744,7 @@ export class Save<C extends GameContract> {
     // The place counts its visits, which is nothing the player got.
     const others = all.filter(row => row.inventoryGuid !== arrived);
     const rows = moved ? withoutOtherSide(others, moved) : others;
-    const got = { changes: this.changes(rows, p.locationInvGuid), stories: this.storiesGot(rows), stats: this.statChanges(rows), finished: this.finished(rows) };
+    const got = this.gains(rows, p.locationInvGuid);
     const place = this.placeOf(arrived, this.store.confirmed);
     const message = p.warnMsg ?? p.infoMsg;
     if (p.status === EntityStatus.Cancelled) {
@@ -1506,6 +1753,10 @@ export class Save<C extends GameContract> {
     // Reactivated and Paused both mean a round was paid; the first is already running again.
     const running = p.status === EntityStatus.Active || p.status === EntityStatus.Completed;
     return { ...base, status: running ? 'active' : 'awarded', ...got, ...(place ? { place } : {}), ...(message ? { message } : {}) };
+  }
+
+  private gains(rows: readonly InventoryChange[], startedIn: Guid): Pick<ActionResult<C>, 'changes' | 'stories' | 'stats' | 'finished'> {
+    return { changes: this.changes(rows, startedIn), stories: this.storiesGot(rows), stats: this.statChanges(rows), finished: this.finished(rows) };
   }
 
   private storiesGot(rows: readonly InventoryChange[]): Story<C>[] {
@@ -1926,6 +2177,17 @@ const reasonOf = ({ code, kind, message }: BackendError): Reason => ({ code: cod
 const unconfirmed = (kind: BackendErrorKind, status?: number): BackendError => new BackendError(kind, UNCONFIRMED.message, { ...UNCONFIRMED, status });
 
 const nothing = { changes: [], stories: [], stats: [], finished: [] };
+
+/** It is as it should be, and there is nothing to tell. */
+const done = { status: 'awarded' as const, ...nothing, quantity: 1 };
+
+/** Rows of an answer that only says what there is now, with by how much that changed. `before` is from before the answer. */
+const withAmounts = (rows: readonly InventoryChange[], before: Snapshot): InventoryChange[] =>
+  rows.map(row => {
+    const known = before.row(row.inventoryGuid);
+    const isNew = !known || (known.parentInvGuid !== row.parentInvGuid && row.inventoryGuid !== before.playerCharInvGuid);
+    return { ...row, qtyChg: (row.status === EntityStatus.Deleted ? 0 : row.quantity) - (isNew ? 0 : known.quantity) };
+  });
 
 function failed<C extends GameContract>(reason: Reason): ActionResult<C> {
   return { status: 'failed', ...nothing, quantity: 0, reason: REASONS.get(reason.code) ?? reason };
