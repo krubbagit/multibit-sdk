@@ -36,6 +36,12 @@ export function optServerTime(v: unknown): number | undefined {
   return ms < EARLIEST_REAL_SERVER_MS ? undefined : ms;
 }
 
+/** The same value, which nobody can change any more: it is shared between reads. */
+export function frozen<T>(value: T): T {
+  if (typeof value === 'object' && value !== null) Object.values(Object.freeze(value)).forEach(frozen);
+  return value;
+}
+
 /** Drops keys whose value is `undefined`, so absent wire fields stay absent in the domain object. */
 export function compact<T extends object>(obj: T): T {
   for (const key of Object.keys(obj) as (keyof T)[]) {

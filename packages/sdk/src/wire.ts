@@ -20,7 +20,7 @@ import type {
 import { EntityStatus as Status } from './domain';
 import { BackendError } from './errors';
 import { mapResources, mapResourceTags, mapTags, mapUiElements, parseUiDetails } from './wire-config';
-import { bool, compact, isWire, list, num, optNum, optServerTime, optStr, type Wire } from './wire-util';
+import { bool, compact, frozen, isWire, list, num, optNum, optServerTime, optStr, type Wire } from './wire-util';
 
 function requireWire(value: unknown, what: string): Wire {
   if (!isWire(value)) throw new BackendError('invalid-response', `The API returned an invalid ${what}.`);
@@ -104,6 +104,7 @@ export function mapInventory(raw: unknown): Inventory {
     uiGroup: optStr(w.uiGroup),
     tags: mapResourceTags(w.tags),
     fullImgPath: optStr(w.fullImgPath),
+    clientData: frozen(w.clientData ?? undefined),
   });
 }
 
@@ -237,6 +238,7 @@ function toWireInput(row: Inventory): Wire {
       }),
     ),
     fullImgPath: row.fullImgPath,
+    clientData: row.clientData,
     qtyChg: 0,
   });
 }

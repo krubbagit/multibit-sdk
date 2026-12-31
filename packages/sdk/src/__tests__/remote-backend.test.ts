@@ -151,6 +151,26 @@ describe('the position and the client data of a save', () => {
   });
 });
 
+describe('the client data of items', () => {
+  it('is sent as it is, in the same step, and the answer tells what was refused', async () => {
+    const refused = [{ inventoryGuid: 'a', code: 'item_stacks' }];
+    const { backend, calls } = make(jsonResponse(200, { data: { saved: [], refused } }));
+    const body = '{"items":[{"inventoryGuid":"a","clientData":{"b":1}}]}';
+    const answer = backend.saveItems(42, body, true);
+    expect(calls).toMatchObject([{ url: `${BASE}/GameState/42/itemClientData`, method: 'PUT', body, keepalive: true }]);
+    expect(await answer).toEqual({ saved: [], refused });
+  });
+
+  it('is read with a row and frozen; null and nothing are the same', async () => {
+    const values = [{ lamp: { on: true } }, null, undefined, 0, false];
+    const { backend } = make(jsonResponse(200, { data: values.map((clientData, i) => ({ inventoryGuid: `i${i}`, resourceLevelId: 1, quantity: 1, clientData })) }));
+    const rows = await backend.inventoryForLocation('loc');
+    expect(rows.map(r => r.clientData)).toEqual([{ lamp: { on: true } }, undefined, undefined, 0, false]);
+    expect(rows[1]).not.toHaveProperty('clientData');
+    expect(() => ((rows[0].clientData as any).lamp.on = false)).toThrow(TypeError);
+  });
+});
+
 describe('two states asked for at once', () => {
   /** Answers each request when the test says so, in any order. */
   function byHand() {
@@ -476,9 +496,9 @@ describe('startProcess', () => {
     expect(JSON.parse(calls[0].body ?? '').affectedInventory).toStrictEqual([{ ...unplaced, qtyChg: 0 }]);
   });
 
-  it('an input carries its position and its look as they are held, 0 and -1 included', async () => {
+  it('an input carries its position, its look and its client data as they are held, 0 and -1 included', async () => {
     const { backend, calls } = await makeLoaded(jsonResponse(200, { data: wireProc }));
-    const placed = { ...axeRow, x: 0, y: -1, z: 0.9, rot: 90, sc: 2, fx: true };
+    const placed = { ...axeRow, x: 0, y: -1, z: 0.9, rot: 90, sc: 2, fx: true, clientData: { seed: 1 } };
     await backend.startProcess({ ...req, inputs: [{ ...placed, tags: [...axeRow.tags] }] });
     expect(JSON.parse(calls[0].body ?? '').affectedInventory).toStrictEqual([{ ...placed, qtyChg: 0 }]);
   });

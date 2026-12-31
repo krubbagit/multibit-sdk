@@ -73,7 +73,7 @@ export function createSaves<C extends GameContract>(
   let current: Save<C> | undefined;
   let openings = 0;
   /** By save: what it still sends after it was closed. */
-  const closing = new Map<number | undefined, Promise<void> | undefined>();
+  const closing = new Map<number | undefined, Promise<unknown> | undefined>();
 
   const readConfig = (): Promise<GameConfig> => {
     config ??= backend.getGameConfig(gameId).catch((e: unknown) => {
@@ -109,7 +109,7 @@ export function createSaves<C extends GameContract>(
   async function open(read: () => Promise<GameState>, id?: number, { isNewest, check } = begin()): Promise<Save<C>> {
     const rules = await readConfig();
     check();
-    if (current) closing.set(current.id, current.keeper.close());
+    if (current) closing.set(current.id, current.close());
     current = undefined; // from here on the session may point at the new save
     // Else the page would be given its older position and data, and save them again.
     await closing.get(id);

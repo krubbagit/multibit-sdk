@@ -16,6 +16,7 @@ import type {
   StoryDoc,
 } from './domain';
 import { BackendError } from './errors';
+import type { RefusedItems } from './item-keeper';
 import type { SavedParts } from './keeper';
 import type { AuthPort, BackendClock, GameBackend } from './port';
 import { createRemoteClock } from './clock';
@@ -139,11 +140,19 @@ export class RemoteBackend implements GameBackend {
     return this.acceptState(raw, request);
   }
 
-  async saveState(gameStateId: number, body: string, isLast: boolean): Promise<SavedParts> {
+  saveState(gameStateId: number, body: string, isLast: boolean): Promise<SavedParts> {
+    return this.keep<SavedParts>(`/GameState/${gameStateId}/position`, body, isLast);
+  }
+
+  saveItems(gameStateId: number, body: string, isLast: boolean): Promise<RefusedItems> {
+    return this.keep<RefusedItems>(`/GameState/${gameStateId}/itemClientData`, body, isLast);
+  }
+
+  private async keep<T>(path: string, body: string, isLast: boolean): Promise<T> {
     this.requireIdentity();
-    return this.http.sendRequired<SavedParts>({
+    return this.http.sendRequired<T>({
       method: 'PUT',
-      path: `/GameState/${gameStateId}/position`,
+      path,
       body,
       keepalive: isLast,
       timeoutMs: PLAY_TIMEOUT_MS,

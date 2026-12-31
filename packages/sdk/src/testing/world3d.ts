@@ -1,4 +1,4 @@
-// A server for tests of a whole 3D game. It follows the text of the contract with the engine (E-7 to E-11), not the SDK: it
+// A server for tests of a whole 3D game. It follows the text of the contract with the engine (E-7 to E-12), not the SDK: it
 // rounds, merges and turns by its own code.
 import { createClient, type ClientOptions } from '../client';
 import { generateContract } from '../contract/generate';
@@ -196,6 +196,24 @@ export class World {
     if (clientData !== undefined) this.kept.clientData = clientData ?? undefined;
     return { ...(at !== undefined && { positionSaved }), ...(clientData !== undefined && { clientDataSaved: true }) };
   }
+  /** What E-12 says about the data of items; a string is the code of a refusal. Only here does a row get its data. */
+  keepItems({ items }: Row): Row | string {
+    if (!Array.isArray(items) || items.length > 50 || new Set(items.map(i => i.inventoryGuid)).size < items.length) return 'invalid_items';
+    if (items.length === 0) return 'nothing_to_save';
+    const [saved, refused]: [string[], Row[]] = [[], []];
+    for (const { inventoryGuid, clientData } of items) {
+      const row = inventoryGuid === PLAYER ? undefined : this.rows.get(inventoryGuid);
+      const code = !row || row.quantity === 0 ? 'item_not_found'
+        : [L579.wood, L579.stone, L579.gold].includes(row.resourceLevelId) ? 'item_stacks'
+        : new TextEncoder().encode(JSON.stringify(clientData)).length > 2048 ? 'client_data_too_large' : undefined;
+      if (code) refused.push({ inventoryGuid, code });
+      else {
+        this.rows.set(inventoryGuid, { ...row, clientData: clientData ?? undefined });
+        saved.push(inventoryGuid);
+      }
+    }
+    return { saved, refused };
+  }
   /** As a read of the save has them. */
   keptNow = (): Row => ({ ...this.kept, position: this.kept.position?.nodeId === NODES[this.place] ? this.kept.position : undefined });
 
@@ -313,6 +331,15 @@ export async function open(rows: Row[] = [], { is3d = true, optimistic = false, 
       const act = (): Response => {
         if (world.isOld) return jsonResponse(404, {});
         const answer = world.keep(body);
+        return typeof answer === 'string' ? jsonResponse(400, { code: answer }) : data(answer);
+      };
+      return (control.saving ?? (go => go()))(act, body);
+    },
+    'PUT /GameState/1/itemClientData': (call: RecordedCall) => {
+      const body = JSON.parse(call.body ?? '');
+      const act = (): Response => {
+        if (world.isOld) return jsonResponse(404, {});
+        const answer = world.keepItems(body);
         return typeof answer === 'string' ? jsonResponse(400, { code: answer }) : data(answer);
       };
       return (control.saving ?? (go => go()))(act, body);

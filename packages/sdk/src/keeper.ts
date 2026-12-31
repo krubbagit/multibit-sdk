@@ -47,6 +47,21 @@ interface Part {
   isAway?: boolean;
 }
 
+/** Calls `send` when the page is hidden or left. Nothing is heard before `listen`. */
+export function onPageHide(send: () => void): { listen(): void; ignore(): void } {
+  /** Both events of a browser come here, one after the other. Which of them comes, and which first, is not the same everywhere. */
+  const hide = ({ type }: Event): void => {
+    if (type === 'pagehide' || document.visibilityState === 'hidden') send();
+  };
+  /** Adding a listener that is there already changes nothing. */
+  const change = (how: 'addEventListener' | 'removeEventListener') => (): void => {
+    if (typeof document === 'undefined') return;
+    document[how]('visibilitychange', hide);
+    window[how]('pagehide', hide);
+  };
+  return { listen: change('addEventListener'), ignore: change('removeEventListener') };
+}
+
 /** @param loaded the values as they were when the save was opened */
 export function createKeeper(host: KeeperHost, loaded: { readonly [name in PartName]?: string } = {}): Keeper {
   const known: { readonly [name in PartName]: Part } = {
@@ -72,21 +87,12 @@ export function createKeeper(host: KeeperHost, loaded: { readonly [name in PartN
   /** After closing: is told when nothing is on its way any more. */
   let landed = (): void => undefined;
 
-  /** Both events of a browser come here, one after the other. Which of them comes, and which first, is not the same everywhere. */
-  const hide = ({ type }: Event): void => {
-    if (type === 'pagehide' || document.visibilityState === 'hidden') send(unsent(), true);
-  };
-  /** Adding a listener that is there already changes nothing. */
-  const listen = (how: 'addEventListener' | 'removeEventListener'): void => {
-    if (typeof document === 'undefined') return;
-    document[how]('visibilitychange', hide);
-    window[how]('pagehide', hide);
-  };
+  const page = onPageHide(() => send(unsent(), true));
 
   function end(): void {
     isOver = true;
     clearTimeout(timer);
-    listen('removeEventListener');
+    page.ignore();
   }
 
   const isNew = ({ text, done }: Part): boolean => text !== done;
@@ -176,7 +182,7 @@ export function createKeeper(host: KeeperHost, loaded: { readonly [name in PartN
     set(name, text, node) {
       Object.assign(known[name], { text, node }); // also when it is not saved any more: `get` gives it
       if (isOver) return;
-      listen('addEventListener');
+      page.listen();
       plan();
     },
 
@@ -206,11 +212,11 @@ const isDeeper = (value: unknown, levels: number): boolean =>
   typeof value === 'object' && value !== null && (levels === 0 || Object.values(value).some(v => isDeeper(v, levels - 1)));
 
 /**
- * The data as JSON, or throws when it is over the limits of the server: 16,384 bytes in UTF-8, 32 levels. `NaN` would come
+ * The data as JSON, or throws when it is over the limits of the server: for a save 16 KB in UTF-8 and 32 levels. `NaN` would come
  * back as null, which no default of the page replaces, so it is a mistake too. The server refuses half a character, as a
  * cut in the middle of an emoji leaves one.
  */
-export function clientText(data: unknown): string {
+export function clientText(data: unknown, kb = 16, levels = 32): string {
   try {
     const text = JSON.stringify(data, (_, value: unknown) => {
       if (typeof value === 'number' && !isFinite(value)) throw value;
@@ -218,9 +224,9 @@ export function clientText(data: unknown): string {
     });
     // JSON writes such a half as `\ud83d`; the text `\ud83d` itself has two backslashes there.
     if (text.replace(/\\\\/g, '').includes('\\ud')) throw text;
-    if (new TextEncoder().encode(text).length <= 16_384 && !isDeeper(JSON.parse(text), 32)) return text;
+    if (new TextEncoder().encode(text).length <= kb * 1024 && !isDeeper(JSON.parse(text), levels)) return text;
   } catch {
     // said below
   }
-  throw new BackendError('precondition', 'Client data must be JSON of up to 16 KB and 32 levels, without NaN or half a character.');
+  throw new BackendError('precondition', `Client data must be JSON of up to ${kb} KB and ${levels} levels, without NaN or half a character.`);
 }

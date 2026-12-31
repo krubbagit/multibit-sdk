@@ -121,6 +121,7 @@ setInterval(() => {
 | `save.enterPlace(place)` | 3D games: tells the game that the player has walked into another place, an entry of `layout()`. See [Walking from place to place](#walking-from-place-to-place). |
 | `save.savePosition({ x, y, z, yaw })` | Remembers where the player stands in `save.place`. `null` forgets it. See [Remembering the page's own data](#remembering-the-pages-own-data). |
 | `save.saveClientData(data)` | Remembers data of your page with the save: any JSON of up to 16 KB. `null` forgets it. |
+| `save.saveItemClientData(item, data)` | Remembers data of your page with one item that does not stack: any JSON of up to 2 KB. `null` forgets it. It is `item.clientData`. |
 | `save.position` | Where the player stood in `save.place`, or undefined. |
 | `save.clientData` | What `saveClientData` saved, or undefined. |
 | `save.peek(place)` | Another place, as the player left it or as it was read ahead: `name`, `imageUrl`, `items`. Undefined when it was not read. Takes a key or an entry of `layout()`. By key, of two places that are the same location it gives the one read first, which need not be the current one: see its `id`. |
@@ -545,6 +546,21 @@ After loading they are in `save.clientData` and `save.position`.
   a token that the server has refused they are lost.
 - A new save, also after `reset`, has neither.
 - A server that is older than this feature keeps neither, and nothing tells: both are undefined after a reload.
+
+**Data of one item.** What your page draws of a single thing, such as the colour of a lamp or the seed of a plant, goes with that item:
+
+```ts
+save.saveItemClientData(lamp, { colour: '#ffcc00', on: true });   // the whole value each time; null forgets it
+const { colour = 'white' } = (lamp.clientData ?? {}) as { colour?: string };
+```
+
+- It is `clientData` on the item, wherever you get the item from, `save.peek` included. It is frozen: make a new value to change it.
+- It stays with the item when that is dropped, moved, carried, worn or put in a chest, and goes when the item is used up.
+- **Only for what does not stack.** A stack is many things with one id, so for one the call throws `precondition`. In the game's editor that is "unique".
+- Up to 2,048 bytes and 8 levels for each item, else it throws. The other rules above hold here too: how often it is sent, page hide, checking what you read.
+- For how it looks only. The game never reads it, so no action can ask for it. Where a thing stands is `placement` (see `save.move`): do not repeat it.
+- When the game refuses a value after all, `item.clientData` is what it was before, and `change` tells.
+- An older server keeps none, and nothing tells.
 
 ## 3D
 

@@ -28,7 +28,7 @@ MultiBit game (in the editor, or by asking an AI that has the MultiBit tools). K
 - Equipment: slots of the player's character, and things worn in them that raise a limit (`save.slots`, `save.equip`, `save.unequip`).
 - 3D games: things that stand in metres, dropped at a spot and moved about (`save.layout`, `save.drop(item, { at })`, `save.move`, `save.unplace`).
 - Walking from place to place in 3D (`save.enterPlace`).
-- Keeping data of your page with the save, such as where the player stands (`save.savePosition`, `save.saveClientData`).
+- Keeping data of your page with the save, such as where the player stands (`save.savePosition`, `save.saveClientData`), or with one item (`save.saveItemClientData`).
 - Not yet: travel by clicking a map, playing a story, equipping other characters.
 
 Then set the game to **Direct Link** (or higher). A Draft game cannot be read by the contract generator or by guests.
@@ -103,7 +103,7 @@ show(save.inventory.count('credits'));                // always read numbers fro
 - A game that draws every frame can show moves, timers and used up materials before the server answers:
   `createClient({ contract, optimistic: true })`. See "Showing results at once" in the README.
 - `save.saveClientData(data)` and `save.savePosition(spot)` keep data of your page with the save; call them about once a second. After loading it is in
-  `save.clientData` and `save.position`.
+  `save.clientData` and `save.position`. `save.saveItemClientData(item, data)` does it for one item that does not stack; read `item.clientData`.
 
 ## 5. Where the page may run
 

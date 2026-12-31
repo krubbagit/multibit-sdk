@@ -5,6 +5,7 @@ import { EntityStatus, NULL_GUID, ProcessType, ResourceType, SpecType, WorkflowT
 import type { GameConfig, GameState, Guid, Inventory, InventoryChange, PlaceNode, Process, ResourceTagDef, SavedPosition, WorkflowDef } from './domain';
 import { NOT_CARRIED, canEquip, planEquip, planUnequip, predictSlot, slotsOf, wornIn, type ReadySlot } from './equipment';
 import { BackendError, type BackendErrorKind } from './errors';
+import { createItemKeeper } from './item-keeper';
 import { clientText, createKeeper, type Keeper } from './keeper';
 import { placementOf, pointOf, standsAt, type Frame, type Placement, type Spot } from './placement';
 import { Places, type PlaceChoice, type PlaceLoading } from './places';
@@ -79,6 +80,11 @@ export interface Item<C extends GameContract> {
   readonly done?: true;
   /** Its own numbers, by stat key, such as a foe's health. Not set when it has none. */
   readonly stats?: { readonly [S in StatKey<C>]?: Stat<C> };
+  /**
+   * What the page keeps with this one item: see `save.saveItemClientData`. Not set when there is nothing. It is frozen, and can
+   * come from an older version of the page, so check it.
+   */
+  readonly clientData?: unknown;
   /** Only with `optimistic`: shown ahead of the server's answer. A new stack gets another `id` with the answer. */
   readonly pending?: true;
 }
@@ -194,7 +200,7 @@ export interface PlacePreview<C extends GameContract> extends Place<C> {
   /** The background, for an `<img>`. */
   readonly imageUrl?: string;
   /** `id` is that of the item, and only set with `save`. In a 2D game a scene has no `placement`. */
-  readonly items: readonly (Pick<Item<C>, 'key' | 'name' | 'quantity' | 'imageUrl' | 'placement'> & { readonly id?: string })[];
+  readonly items: readonly (Pick<Item<C>, 'key' | 'name' | 'quantity' | 'imageUrl' | 'placement' | 'clientData'> & { readonly id?: string })[];
 }
 
 export interface ActionResult<C extends GameContract> {
@@ -348,6 +354,10 @@ export class Save<C extends GameContract> {
   private readonly places: Places;
   /** @internal closed by `client.saves` */
   readonly keeper: Keeper;
+  private readonly itemKeeper = createItemKeeper({
+    send: (body, isLast) => this.backend.saveItems(this.id, body, isLast),
+    dropped: () => this.tell('change', {}),
+  });
   private prefetching: Promise<void> = Promise.resolve();
   private arrivals = 0;
   /** The last arrival could not be read, so nothing was read ahead from there. In a 2D game that waits for the next one. */
@@ -390,7 +400,10 @@ export class Save<C extends GameContract> {
     private readonly optimistic: boolean,
   ) {
     this.id = state.gameStateId;
-    this.store = new SaveStore(config, state, backend.clock.now(), changes => this.places.change(changes));
+    this.store = new SaveStore(config, state, backend.clock.now(), changes => {
+      this.places.change(changes);
+      this.itemKeeper.look(changes);
+    });
     this.base = this.store.confirmed;
     this.places = new Places(backend, contract.gameId, places, node => this.readAhead(node));
     this.keeper = createKeeper(
@@ -627,6 +640,30 @@ export class Save<C extends GameContract> {
    */
   saveClientData(data: unknown): void {
     this.keeper.set('clientData', clientText(data));
+  }
+
+  /**
+   * Remembers data of the page with one item, such as the colour of a lamp: any JSON of up to 2 KB and 8 levels, whole each
+   * time. `null` forgets it. It stays with the item when that is moved, carried or worn, and goes when it is used up. Only for
+   * what does not stack: this throws for anything else, as for a mistake in the data. Sent as with `savePosition`; when the
+   * game refuses it after all, `item.clientData` is what it was before. The game does not read it, and a player can change it.
+   */
+  saveItemClientData(item: Pick<Item<C>, 'id'> | string, data: unknown): void {
+    const text = clientText(data, 2, 8);
+    const { index, shown } = this.store;
+    const id = this.real(idOf(item));
+    const row = shown.row(id) ?? [...shown.left.values(), ...[...this.places.known.values()].map(k => k.items ?? [])].flat().find(i => i.inventoryGuid === id);
+    if (!row || !isLive(row)) return; // it is gone
+    if (index.resource(index.level(row.resourceLevelId)?.resourceId ?? -1)?.isUnique === false) {
+      throw new BackendError('precondition', `"${this.nameOf(row)}" stacks, so it has no data of its own.`);
+    }
+    this.itemKeeper.set(id, text);
+  }
+
+  /** @internal what is still sent, if there is anything */
+  close(): Promise<unknown> | undefined {
+    const ends = [this.keeper.close(), this.itemKeeper.close()].filter(end => end);
+    return ends.length > 0 ? Promise.all(ends) : undefined;
   }
 
   /** Where the player stood in `save.place`: what the page saved last, or what the save had when it was opened. Undefined when that is not known. */
@@ -1782,15 +1819,17 @@ export class Save<C extends GameContract> {
     return { key: key as SlotKey<C> | undefined, name: this.store.index.tag(tagId)?.name || slots[key ?? '']?.name || '' };
   }
 
-  private look(i: Inventory): Pick<Item<C>, 'key' | 'name' | 'quantity' | 'imageUrl'> {
+  private look(i: Inventory): Pick<Item<C>, 'key' | 'name' | 'quantity' | 'imageUrl' | 'clientData'> {
     const { index } = this.store;
     const level = index.level(i.resourceLevelId);
     const imageUrl = i.imgPath ?? level?.imgPath ?? index.resource(level?.resourceId ?? -1)?.imgPath;
+    const clientData = (this.itemKeeper.get(i.inventoryGuid) ?? { value: i.clientData }).value ?? undefined;
     return {
       key: this.keyOfLevel.get(i.resourceLevelId),
       name: this.nameOf(i),
       quantity: amount(i),
       ...(imageUrl ? { imageUrl } : {}),
+      ...(clientData === undefined ? {} : { clientData }),
     };
   }
 

@@ -272,6 +272,8 @@ export interface Inventory {
   /** The row's own tags (an awarded row carries copies of its level's tags). */
   tags: ResourceTagDef[];
   fullImgPath?: string;
+  /** What a page keeps with a unique item, frozen. The game does not read it. */
+  clientData?: unknown;
   /** Not from the server: this is what a call that is not answered yet is expected to make of it. */
   pending?: true;
 }

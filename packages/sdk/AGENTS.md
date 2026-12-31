@@ -60,6 +60,8 @@ For AI coding agents. The README has the full example and the table of calls.
   - Draw rooms that were read ahead on `placeRead`, from `save.peek(place)` with the frame of that place.
 - For data of the page that must survive a reload (air, hints, settings) use `save.saveClientData(data)`, up to 16 KB of JSON, and check `save.clientData`
   after loading. Not for what the player owns or has achieved: that belongs in the game. Never cut text with `slice` before saving it, as half an emoji is refused.
+- For how one item looks (colour, seed, on or off) use `save.saveItemClientData(item, data)`, up to 2 KB, and read `item.clientData`, which is frozen. It throws
+  for an item that stacks. Do not repeat the position or turn in it, and never let it decide what the player can do.
 - For a number the page counts down itself, such as air, follow "A countdown of your own" in the README.
 - The SDK sends one call at a time, in order, so a "take all" button can start every `take` at once. `await` a call only when the next one
   needs what it brings, and catch the errors of each. Show all of `changes`: a move can set off a reward.

@@ -16,6 +16,7 @@ import type {
   StartProcessRequest,
   StoryDoc,
 } from './domain';
+import type { RefusedItems } from './item-keeper';
 import type { SavedParts } from './keeper';
 
 /** The one source of "now" for timers. UI timers use this, never `Date.now()`. */
@@ -46,6 +47,8 @@ export interface SessionApi {
    * is made in the same step. With `isLast` it outlives the page.
    */
   saveState(gameStateId: number, body: string, isLast: boolean): Promise<SavedParts>;
+  /** Keeps the client data of the items that are in `body` (JSON), and tells which it did not. Otherwise as `saveState`. */
+  saveItems(gameStateId: number, body: string, isLast: boolean): Promise<RefusedItems>;
 }
 
 export interface ProcessApi {

@@ -12,6 +12,7 @@ export const PORT_METHODS = [
   'resetGame',
   'latestGame',
   'saveState',
+  'saveItems',
   'catchUp',
   'startProcess',
   'advanceProcess',
