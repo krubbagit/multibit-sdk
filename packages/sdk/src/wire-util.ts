@@ -14,6 +14,7 @@ export const num = (v: unknown, fallback = 0): number =>
 export const optNum = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 export const optStr = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+export const optBool = (v: unknown): boolean | undefined => (typeof v === 'boolean' ? v : undefined);
 export const bool = (v: unknown): boolean => v === true;
 export const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 

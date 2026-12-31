@@ -894,7 +894,7 @@ describe('travel', () => {
 
     expect(result.status).toBe('awarded');
     expect(result.place).toEqual({ key: 'overlook', name: 'Overlook' });
-    expect(result.stories).toEqual([{ key: 'theWoodcuttersDream', name: "The Woodcutter's Dream" }]);
+    expect(result.stories).toEqual([{ key: 'theWoodcuttersDream', name: "The Woodcutter's Dream", resourceId: contract.stories.theWoodcuttersDream.resourceId }]);
     // The visit count of the place is not something the player got.
     expect(result.changes.map(c => [c.key, c.delta])).toEqual([['gold', -1], ['theWoodcuttersDream', 1]]);
 

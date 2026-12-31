@@ -64,8 +64,10 @@ export interface WorldApi {
    * limit of its stats can have changed. The request says how it should be, so sending it twice does no harm.
    */
   setSlot(item: Inventory, slotTagId: number | undefined): Promise<Inventory[]>;
-  /** Documents of the stories that can start at a place. */
+  /** Documents of the stories that can start at a place, and of those that their choices lead to. */
   storiesForLocation(locationInvGuid: Guid): Promise<StoryDoc[]>;
+  /** One story by the id of its component, or undefined when it has none. */
+  story(resourceId: number): Promise<StoryDoc | undefined>;
   /** Which stories play on arrival, in order. */
   locationStories(locationInvGuid: Guid): Promise<LocationStory[]>;
   mapsOfGame(gameConfigId: number): Promise<number[]>;

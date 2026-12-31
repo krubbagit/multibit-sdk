@@ -115,7 +115,7 @@ describe('lazy places (the default)', () => {
     const save = await w.open();
     expect(save.stories()).toEqual([]);
     await save.travel('toOverlook.travel');
-    const story = { key: 'theWoodcuttersDream', name: "The Woodcutter's Dream", doc: { v: 1 } };
+    const story = { key: 'theWoodcuttersDream', name: "The Woodcutter's Dream", resourceId: DREAM, doc: { v: 1 } };
     expect(save.stories()).toEqual([
       { ...story, once: true, loops: false, seen: false },
       { ...story, once: false, loops: true, seen: false },

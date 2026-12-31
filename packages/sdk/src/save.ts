@@ -2,7 +2,7 @@
 
 import type { ActionKey, GameContract, NavKey, PlaceKey, ResourceKey, SlotKey, StatKey, StoryKey } from './contract/types';
 import { EntityStatus, NULL_GUID, ProcessType, ResourceType, SpecType, WorkflowType, classifyProcess, newGuid } from './domain';
-import type { GameConfig, GameState, Guid, Inventory, InventoryChange, PlaceNode, Process, ResourceTagDef, SavedPosition, WorkflowDef } from './domain';
+import type { GameConfig, GameState, Guid, Inventory, InventoryChange, PlaceNode, Process, ResourceTagDef, SavedPosition, StoryDoc, WorkflowDef } from './domain';
 import { NOT_CARRIED, canEquip, planEquip, planUnequip, predictSlot, slotsOf, wornIn, type ReadySlot } from './equipment';
 import { BackendError, type BackendErrorKind } from './errors';
 import { createItemKeeper } from './item-keeper';
@@ -179,7 +179,9 @@ export interface PlaceLayout<C extends GameContract> extends Place<C>, Frame {
 export interface Story<C extends GameContract> {
   readonly key: StoryKey<C> | undefined;
   readonly name: string;
-  /** The story as the editor saved it, when it was read with a place. This version cannot play it. */
+  /** Id of the component that the story belongs to. Set also for a story newer than the contract. */
+  readonly resourceId: number;
+  /** The story as the editor saved it, when it was read already: see `save.storyDocument`. This version cannot play it. */
   readonly doc?: unknown;
 }
 
@@ -189,7 +191,7 @@ export interface PlaceStory<C extends GameContract> extends Story<C> {
   readonly once: boolean;
   /** Repeats in the background instead of playing once through. */
   readonly loops: boolean;
-  /** The player already has it in the bag, which is how the built-in client marks a `once` story as played. */
+  /** The player has played it to the end. One that was begun and not finished is not seen: see `save.openStories`. */
   readonly seen: boolean;
 }
 
@@ -522,9 +524,32 @@ export class Save<C extends GameContract> {
       once: s.once,
       loops: s.loops,
       seen: shown.rows(
-        i => i.parentInvGuid === playerCharInvGuid && index.level(i.resourceLevelId)?.resourceId === s.resourceId,
+        i => i.parentInvGuid === playerCharInvGuid && i.status === EntityStatus.Completed && this.resourceOf(i) === s.resourceId,
       ).length > 0,
     }));
+  }
+
+  /**
+   * The stories the player was given or has begun, and has not finished, the oldest first. They are there after a reload too,
+   * so play these after opening a save. A story is listed once, however many of it the player has. Makes no request.
+   */
+  openStories(): Story<C>[] {
+    const { shown } = this.store;
+    const open = shown.rows(
+      i => i.rscType === ResourceType.Lore && i.parentInvGuid === shown.playerCharInvGuid && i.status === EntityStatus.Active && i.quantity > 0,
+    );
+    const ids = open.map(i => this.resourceOf(i));
+    return open.filter((_, n) => ids.indexOf(ids[n]) === n).map(i => this.story(this.resourceOf(i), this.nameOf(i)));
+  }
+
+  /**
+   * What it takes to show a story: the document and how it is shown. Undefined when nobody wrote it yet. Makes no request for
+   * one that was read with a place, as those that play on arrival and the ones their choices lead to are, and else one, the
+   * first time. Throws a `BackendError` when it cannot be read; the next call tries again.
+   */
+  async storyDocument(story: Pick<Story<C>, 'resourceId'>): Promise<StoryDoc | undefined> {
+    this.assertOpen();
+    return this.places.story(story.resourceId);
   }
 
   /**
@@ -1487,12 +1512,16 @@ export class Save<C extends GameContract> {
     const got = rows.filter(
       r => r.rscType === ResourceType.Lore && r.parentInvGuid === this.store.confirmed.playerCharInvGuid && (r.qtyChg ?? 0) > 0,
     );
-    return got.map(r => this.story(this.store.index.level(r.resourceLevelId)?.resourceId ?? r.rscId, this.nameOf(r)));
+    return got.map(r => this.story(this.resourceOf(r), this.nameOf(r)));
+  }
+
+  private resourceOf(row: Inventory): number {
+    return this.store.index.level(row.resourceLevelId)?.resourceId ?? row.rscId;
   }
 
   private story(resourceId: number, name: string): Story<C> {
     const doc = this.places.docs.get(resourceId)?.doc;
-    return { key: this.keyOfResource.get(resourceId) as string as StoryKey<C> | undefined, name, ...(doc === undefined ? {} : { doc }) };
+    return { key: this.keyOfResource.get(resourceId) as string as StoryKey<C> | undefined, name, resourceId, ...(doc === undefined ? {} : { doc }) };
   }
 
   /**

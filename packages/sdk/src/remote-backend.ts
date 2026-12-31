@@ -37,7 +37,7 @@ import {
   toWireStart,
   wireProcessesIn,
 } from './wire';
-import { mapIdOf, mapScene, readLocationStories, readMapIds, readNodes, readStoryDocs } from './wire-places';
+import { mapIdOf, mapScene, readLocationStories, readMapIds, readNodes, readStory, readStoryDocs } from './wire-places';
 
 export interface RemoteBackendOptions {
   baseUrl: string;
@@ -236,6 +236,11 @@ export class RemoteBackend implements GameBackend {
   async storiesForLocation(locationInvGuid: Guid): Promise<StoryDoc[]> {
     this.requireIdentity();
     return readStoryDocs(this.http, locationInvGuid);
+  }
+
+  async story(resourceId: number): Promise<StoryDoc | undefined> {
+    this.requireIdentity();
+    return readStory(this.http, resourceId);
   }
 
   async locationStories(locationInvGuid: Guid): Promise<LocationStory[]> {

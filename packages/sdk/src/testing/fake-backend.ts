@@ -73,6 +73,7 @@ export interface FakeBackendHandlers {
   inventoryForLocation(locationInvGuid: Guid): Promise<Inventory[]>;
   setSlot(item: Inventory, slotTagId: number | undefined): Promise<Inventory[]>;
   storiesForLocation(locationInvGuid: Guid): Promise<StoryDoc[]>;
+  story(resourceId: number): Promise<StoryDoc | undefined>;
   locationStories(locationInvGuid: Guid): Promise<LocationStory[]>;
   mapsOfGame(gameConfigId: number): Promise<number[]>;
   mapOfNode(gameConfigId: number, nodeId: number): Promise<number>;
@@ -131,6 +132,7 @@ export class FakeBackend implements GameBackend {
         throw new Error('FakeBackend: no setSlot handler scripted');
       },
       storiesForLocation: async () => [],
+      story: async () => undefined,
       locationStories: async () => [],
       mapsOfGame: async () => [],
       mapOfNode: async () => {
@@ -205,6 +207,10 @@ export class FakeBackend implements GameBackend {
   storiesForLocation(locationInvGuid: Guid): Promise<StoryDoc[]> {
     this.record('storiesForLocation', [locationInvGuid]);
     return this.handlers.storiesForLocation(locationInvGuid);
+  }
+  story(resourceId: number): Promise<StoryDoc | undefined> {
+    this.record('story', [resourceId]);
+    return this.handlers.story(resourceId);
   }
   locationStories(locationInvGuid: Guid): Promise<LocationStory[]> {
     this.record('locationStories', [locationInvGuid]);

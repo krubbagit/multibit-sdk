@@ -1,10 +1,10 @@
 // Wire -> domain mapping for maps, their places and the stories told there.
 
-import type { LocationStory, PlaceNode, PlaceScene, StoryDoc } from './domain';
+import type { LocationStory, PlaceNode, PlaceScene, StoryDoc, StoryMeta } from './domain';
 import { BackendError } from './errors';
 import { PLAY_TIMEOUT_MS, type RemoteHttp } from './http';
 import { mapInventory, mapPosition } from './wire';
-import { compact, isWire, list, num, optNum, optStr, type Wire } from './wire-util';
+import { compact, isWire, list, num, optBool, optNum, optStr, type Wire } from './wire-util';
 
 /** `nodeType` of a place on the map that always is the same location; the others pick one at random. */
 export const FIXED_LOCATION = 2;
@@ -39,10 +39,38 @@ export const readNodes = async (http: RemoteHttp, mapId: number): Promise<PlaceN
   });
 
 export const readStoryDocs = async (http: RemoteHttp, placeGuid: string): Promise<StoryDoc[]> =>
-  (await readList(http, `/Stories/forLocation/${encodeURIComponent(placeGuid)}`)).map(s => ({
-    resourceId: num(s.resourceId),
-    doc: parse(s.doc),
-  }));
+  (await readList(http, `/Stories/forLocation/${encodeURIComponent(placeGuid)}`)).map(mapStory);
+
+/** One story by the id of its component. Undefined when nobody wrote it. */
+export async function readStory(http: RemoteHttp, resourceId: number): Promise<StoryDoc | undefined> {
+  try {
+    const raw = await http.sendRequired<unknown>({ method: 'GET', path: `/Stories/forResource/${resourceId}`, timeoutMs: PLAY_TIMEOUT_MS });
+    if (!isWire(raw)) throw new BackendError('invalid-response', 'The API returned an invalid story.');
+    return mapStory(raw);
+  } catch (e) {
+    if (e instanceof BackendError && e.code === 'story_not_found') return undefined;
+    throw e;
+  }
+}
+
+const mapStory = (s: Wire): StoryDoc => ({ resourceId: num(s.resourceId), doc: parse(s.doc), meta: mapStoryMeta(s) });
+
+/** What the built-in player takes from the row of a story (its `metaFromStory`): 0 and false are set, null is not. */
+const mapStoryMeta = (s: Wire): StoryMeta =>
+  compact({
+    storyAspectRatio: optNum(s.storyAspectRatio),
+    stageFit: optNum(s.stageFit),
+    blockTaps: optBool(s.blockTaps),
+    addBg: optBool(s.addBg),
+    overlayBg: optStr(s.overlayBg),
+    hSkip: s.hSkip ? 1 : undefined,
+    hTime: s.hTime ? 1 : undefined,
+    layer: optNum(s.layer),
+    sceneAnchored: optBool(s.sceneAnchored),
+    loopMode: optNum(s.loopMode),
+    loopCount: optNum(s.loopCount),
+    exclusive: optBool(s.exclusive),
+  });
 
 /** Stories that play on arrival, in the game's order. One that nobody wrote yet is left out: there is nothing to play. */
 export const readLocationStories = async (http: RemoteHttp, placeGuid: string): Promise<LocationStory[]> =>

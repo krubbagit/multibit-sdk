@@ -200,10 +200,39 @@ export interface PlaceScene {
   items: ({ resourceId: number; name?: string; quantity: number; imgPath?: string } & Pick<Inventory, 'x' | 'y' | 'z' | 'rot' | 'sc' | 'fx'>)[];
 }
 
+/** A story as the editor saved it: what a player of stories needs. It is shared between reads, so copy it before changing it. */
 export interface StoryDoc {
-  resourceId: number;
-  /** The document the story editor wrote, parsed and otherwise untouched. */
-  doc: unknown;
+  readonly resourceId: number;
+  /** The document the story editor wrote, parsed and otherwise untouched. Undefined when it cannot be parsed. */
+  readonly doc: unknown;
+  /** How it is shown. */
+  readonly meta: StoryMeta;
+}
+
+/** How a story is shown, named as the built-in player names it. What the designer did not set is not there. */
+export interface StoryMeta {
+  /** Width divided by height, when it has a shape of its own. */
+  readonly storyAspectRatio?: number;
+  /** Without a shape of its own: 1 fills the screen, else it has the shape of the game. */
+  readonly stageFit?: number;
+  /** Taps do not reach the game under it. */
+  readonly blockTaps?: boolean;
+  /** Paints `overlayBg`, a CSS colour, behind it. */
+  readonly addBg?: boolean;
+  readonly overlayBg?: string;
+  /** Hides the skip button. */
+  readonly hSkip?: 1;
+  /** Hides the countdown. */
+  readonly hTime?: 1;
+  /** Depth, -5 to 20. Below 0 it is behind what stands in the place. */
+  readonly layer?: number;
+  /** Moves and zooms with the place. */
+  readonly sceneAnchored?: boolean;
+  /** 0 plays once, 1 repeats without end, 2 plays `loopCount` times. */
+  readonly loopMode?: number;
+  readonly loopCount?: number;
+  /** Pauses other stories and the music. Not set is not false: a story that does not repeat does so then. */
+  readonly exclusive?: boolean;
 }
 
 /** A story that plays when the player arrives at a place. */

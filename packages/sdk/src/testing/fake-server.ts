@@ -36,6 +36,7 @@ export function server(overrides: Routes = {}) {
     'POST /GameState': () => data(wireSave(1)),
     [`GET /Inventories/forLocation/${LOC}`]: () => data([]),
     [`GET /Stories/forLocation/${LOC}`]: () => data([]),
+    'GET /Stories/forResource/*': () => jsonResponse(400, { message: 'No story found for that resource.', code: 'story_not_found' }),
     [`GET /LocationStories/forLocation/${LOC}`]: () => data([]),
     ...overrides,
   };

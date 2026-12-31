@@ -54,6 +54,8 @@ export class Places {
   /** For each read of a place that is on its way: the rows of the answers since, which it may not have yet. */
   private readonly late = new Set<InventoryChange[]>();
   private readonly storyReads = new Map<Guid, Promise<void>>();
+  /** Reads of one story, by resource id: running, or done. */
+  private readonly docReads = new Map<number, Promise<StoryDoc | undefined>>();
   private readonly nodes = new Map<number, PlaceNode>();
   /** The map each place is on, by node id. */
   readonly mapOf = new Map<number, number>();
@@ -235,6 +237,22 @@ export class Places {
     }
     this.current.add(map);
     return nodes;
+  }
+
+  /** One story, read when no place brought it. Undefined when it was never written. A failed read is made again. */
+  async story(id: number): Promise<StoryDoc | undefined> {
+    const known = this.docs.get(id);
+    if (known) return known;
+    let read = this.docReads.get(id);
+    if (!read) {
+      read = this.backend.story(id);
+      this.docReads.set(id, read);
+      read.then(
+        doc => doc && this.docs.set(id, doc),
+        () => this.docReads.delete(id),
+      );
+    }
+    return read;
   }
 
   /** Never fails: a game is playable without its stories. A failed read is made again on the next visit. */

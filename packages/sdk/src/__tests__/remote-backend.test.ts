@@ -956,6 +956,7 @@ describe('token check before calls that need identity', () => {
     ['endTurn', b => b.endTurn()],
     ['inventoryForLocation', b => b.inventoryForLocation('loc')],
     ['setSlot', b => b.setSlot({} as never, 9)],
+    ['story', b => b.story(5)],
   ];
 
   for (const [name, call] of identityCalls) {
@@ -1033,6 +1034,7 @@ describe('a request that hangs', () => {
     ['endTurn', b => b.endTurn()],
     ['inventoryForLocation', b => b.inventoryForLocation('loc')],
     ['storiesForLocation', b => b.storiesForLocation('loc')],
+    ['story', b => b.story(5)],
     ['locationStories', b => b.locationStories('loc')],
     ['setSlot', b => b.setSlot({} as never, 9)],
     ['saveState', b => b.saveState(42, '{}', true)],

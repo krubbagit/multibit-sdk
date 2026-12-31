@@ -31,4 +31,4 @@ export type {
 } from './save';
 export type { StorageAdapter } from './storage';
 export type * from './contract/types';
-export type { NewGameOptions } from './domain';
+export type { NewGameOptions, StoryDoc, StoryMeta } from './domain';

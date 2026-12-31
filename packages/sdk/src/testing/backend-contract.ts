@@ -20,6 +20,7 @@ export const PORT_METHODS = [
   'inventoryForLocation',
   'setSlot',
   'storiesForLocation',
+  'story',
   'locationStories',
   'mapsOfGame',
   'mapOfNode',
