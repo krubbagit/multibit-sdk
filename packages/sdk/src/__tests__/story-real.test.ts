@@ -7,6 +7,7 @@ import { L579, LOC, PLAYER } from '../rules/__tests__/helpers';
 import { memoryStorage } from '../storage';
 import { playStory } from '../story';
 import { game579Raw, game579Scenes } from '../testing/config-fixtures';
+import { jsonResponse } from '../testing/fake-fetch';
 import { BASE, data, server, wireSave } from '../testing/fake-server';
 
 type Row = Record<string, any>;
@@ -90,4 +91,28 @@ it('gives what the card says, once, and leaves the end to the server', async () 
   expect(w.routes()).toEqual(['POST /StoryChoices/choose']);
   expect(JSON.parse(w.calls[0].body!)).toEqual({ storyResourceId: FORK, layerIndex: 0, actionIndex: 0, kind: 0, targetId: L579.gold });
   expect(w.save.openStories()).toEqual([]);
+});
+
+it('ends when the page takes the mount away, and plays there again', async () => {
+  const w = await world(INTRO, written(INTRO, 60_000, layer({})), false, [row(INTRO, 2)]);
+  const outcome = playStory(w.save, w.save.openStories()[0], { mount: w.mount });
+  await w.find('.mb-skip');
+  w.mount.remove();
+  expect(await outcome).toMatchObject({ ended: 'aborted', reason: { code: 'mount_removed' } });
+  expect(w.routes()).toEqual([]);
+  document.body.append(w.mount);
+  const again = playStory(w.save, w.save.openStories()[0], { mount: w.mount });
+  (await w.find('.mb-skip')).click();
+  expect((await again).ended).toBe('skip');
+});
+
+it('does not lock the player in when the only choice leads nowhere any more', async () => {
+  const fork = written(FORK, 200, layer({ actionsType: 1, pause: true }, [{ resourceLvlId: L579.gold, amount: 5 }]));
+  const w = await world(FORK, fork, false, [row(FORK, 2)], {
+    'POST /StoryChoices/choose': () => jsonResponse(400, { message: 'What this choice leads to no longer exists.' }),
+  });
+  const outcome = playStory(w.save, w.save.openStories()[0], { mount: w.mount });
+  (await w.find('.choice.clickable')).click();
+  expect(await outcome).toMatchObject({ ended: 'error', error: { code: 'rejected', message: 'What this choice leads to no longer exists.' } });
+  expect(w.mount.childNodes).toHaveLength(0);
 });

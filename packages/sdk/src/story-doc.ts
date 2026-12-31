@@ -21,3 +21,13 @@ export function storyHasChoices(doc: unknown): boolean {
     )
   );
 }
+
+/** Whether there is anything in it to see or hear. The server counts the layers only, and so takes one with only sound for empty. */
+export function storyHasContent(doc: unknown): boolean {
+  const { layers, audioTracks } = (doc ?? {}) as { layers?: unknown[]; audioTracks?: unknown[] };
+  return !!layers?.length || !!audioTracks?.length;
+}
+
+/** Whether it plays more than once, or without end. */
+export const storyLoops = ({ loopMode, loopCount = 0 }: { readonly loopMode?: number; readonly loopCount?: number }): boolean =>
+  loopMode === 1 || (loopMode === 2 && loopCount >= 2);

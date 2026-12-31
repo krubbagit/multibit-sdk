@@ -32,14 +32,19 @@ For AI coding agents. The README has the full example and the table of calls.
 - Stories: play them with `playStory(save, story, { mount })` of `@multibit/sdk/story`. Never write a story player of your own, show the text of `doc`, or make
   buttons for choices, unless the user asks for a page that draws stories itself. Copy the example of "Stories" in the README.
   - Which: after opening a save and after each arrival `save.openStories()`, then those of `save.stories()` without the ones that are `once` and `seen`; after an
-    action `result.stories`. Never one twice in a row: a story can be in two of these lists. Never `await` one with `loops`: end it with `signal`.
+    action `result.stories`. Never one twice in a row: a story can be in two of these lists. Never `await` one with `loops`: end it with `signal`. `loops` is
+    undefined for one that was not read yet: then look at `(await save.storyDocument(s))?.meta.loopMode`, 1 is for ever.
   - Give `mount` a size, hide it when nothing plays, and pause the game meanwhile: no `enterPlace` and no other calls.
   - After an outcome with `travel` and no `travel.reason`: put the player at `travel.spot`, `save.savePosition(spot)`, and `walk.reset(save.place)` where
     `trackPlaces` is used. `playStory` made the trip already: do not call `travelTo`. With a `reason` show its message; the player did not move.
+  - Pass `onChoiceFailed: reason => ...` and show its message: the player can try again, and cannot skip a choice. Other failures end the story with `error`.
+    Taking `mount` off the page ends it as `aborted` with `reason.code` `mount_removed`: abort `signal` yourself when a component unmounts.
+  - `changes` of the outcome also has each story that the player got: leave out the keys in `contract.stories`. `travel.stories` are in `openStories()` too.
   - Do not call `beginStory`, `chooseStory` or `markStorySeen` beside `playStory`. Only for a page that draws stories itself, and then in this order: `storyDocument`,
     `beginStory` before the first picture (else the choices of a `once` story give nothing), then `chooseStory` when `storyHasChoices(doc)`, else `markStorySeen` at
     the end, and `travelTo` when the result has it and no `replay`, or has `resent`.
   - A story that plays on every visit gives nothing by its choices, and a repeat neither. That is a rule of the game: do not make up for it, tell the user.
+    `ungranted` of the outcome lists such choices. `seen` stays false for ever for a story that plays on every visit.
   - The arrival marker is one item of the game in each place that a story leads to. Pass its key as `arrivalMarker` to `createClient` only when the contract has it.
     Do not draw it or offer it to the player. When there is none, choose a spot, and tell the user how to add one.
 - Without `optimistic`, disable buttons while a call is running. The same action twice at once is refused (`in_progress`), so for a stream of

@@ -1,183 +1,15 @@
-// Beginning a story, choosing in it and finishing it, against a server that does what StoryChoiceHandler and InventoryHandler do.
+// Beginning a story, choosing in it and finishing it, against the server of story-server.ts.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createClient } from '../client';
-import { generateContract } from '../contract/generate';
-import type { GameContract } from '../contract/types';
-import { EntityStatus } from '../domain';
-import type { BackendError } from '../errors';
 import { storyHasChoices, type StoryPick } from '../index';
 import { RemoteBackend } from '../remote-backend';
 import { L579, LOC, PLAYER } from '../rules/__tests__/helpers';
-import { memoryStorage } from '../storage';
-import { game579Raw, game579Scenes } from '../testing/config-fixtures';
 import { deferred } from '../testing/deferred';
-import { fakeFetch, jsonResponse, makeJwt, setToken, testTokens, type RecordedCall } from '../testing/fake-fetch';
-import { BASE, data, server, wireSave, type Routes } from '../testing/fake-server';
-
-type Row = Record<string, any>;
-const { Active, Completed } = EntityStatus;
-const LORE = 16;
-const QUEST = 14;
-const PLAY_STORY = 17;
-
-const story = (resourceId: number, name: string, workflows: Row[] = []): Row => ({
-  resourceId, name, rscType: LORE,
-  resourceLevels: [{ resourceLevelId: resourceId + 1000, resourceId, level: 1, rscType: LORE, workflows, tags: [] }],
-});
-const playStory = (workflowGuid: string, more: Row = {}): Row => ({ workflowGuid, workflowType: PLAY_STORY, name: 'Told', status: 2, durationSecs: 0, autoAward: true, workflowSpecs: [], ...more });
-const [PLAIN, FORK, TOLD, EMPTY, CAPPED, GONE, AID] = [77001, 77002, 77003, 77004, 77005, 77006, 77007];
-const config = structuredClone(game579Raw) as { resources: Row[] };
-config.resources.push(
-  story(PLAIN, 'Plain'),
-  story(FORK, 'Fork'),
-  story(TOLD, 'Told', [playStory('told-old', { status: EntityStatus.Deleted }), playStory('told')]),
-  story(EMPTY, 'Empty'),
-  story(CAPPED, 'Capped'),
-  { ...story(GONE, 'Gone'), resourceLevels: [] },
-  { ...story(AID, 'Aid'), rscType: QUEST, resourceLevels: [{ resourceLevelId: AID + 1000, resourceId: AID, level: 1, rscType: QUEST, workflows: [], tags: [] }] },
-);
-const contract: GameContract = generateContract(config as never, game579Scenes);
-const levelOf = (resourceId: number): number => resourceId + 1000;
-const [OVERLOOK_NODE, FAR_NODE] = [5342, 9999];
-
-const choice = (...actions: Row[]): Row => ({ type: 2, text: {}, actions });
-const FORK_ACTIONS: Row[] = [
-  { resourceLvlId: L579.gold, amount: 5 },
-  { resourceLvlId: L579.stone },
-  { kind: 1, resourceLvlId: levelOf(PLAIN) },
-  { kind: 1, resourceLvlId: levelOf(EMPTY) },
-  { kind: 1, resourceLvlId: levelOf(CAPPED) },
-  { kind: 2, locationNodeId: OVERLOOK_NODE },
-  { kind: 2, locationNodeId: FAR_NODE },
-  { kind: 1, resourceLvlId: levelOf(FORK) },
-];
-const docs: Record<number, Row | undefined> = {
-  [PLAIN]: { v: 1, layers: [{ type: 2, text: {} }] },
-  [FORK]: { v: 1, layers: [{ type: 1 }, choice(...FORK_ACTIONS)] },
-  [TOLD]: { v: 1, layers: [{ type: 2, text: {} }] },
-  [EMPTY]: { v: 1, layers: [] },
-  [CAPPED]: { v: 1, layers: [{ type: 1 }] },
-};
-/** The choice as the page reads it from the document. */
-const pick = (actionIndex: number): StoryPick => {
-  const { kind = 0, resourceLvlId, locationNodeId } = FORK_ACTIONS[actionIndex];
-  return { layerIndex: 1, actionIndex, kind: (['award', 'nextStory', 'travel'] as const)[kind], targetId: locationNodeId ?? resourceLvlId };
-};
-const [GOLD, STONE, NEXT, NEXT_EMPTY, NEXT_CAPPED, TRAVEL, TRAVEL_FAR, NEXT_SAME] = FORK_ACTIONS.map((_, n) => pick(n));
-
-const lore = (inventoryGuid: string, resourceId: number, more: Row = {}): Row => ({
-  inventoryGuid, resourceLevelId: levelOf(resourceId), rscType: LORE, rscId: resourceId, quantity: 1, parentInvGuid: PLAYER, status: Active, ...more,
-});
-
-/** `busy`: refused, nothing done. `lost`: it never got there. `cut`: it was done, and the answer was lost. */
-type Fate = 'busy' | 'lost' | 'cut' | Response;
-const busy = (): Response => jsonResponse(400, { message: 'This save is busy with another action.', code: 'SaveBusy' });
-const CHOOSE = 'POST /StoryChoices/choose';
-const add = (level: number): string => `POST /Inventories/add/${PLAYER}/${level}/1`;
-const put = (guid: string): string => `PUT /Inventories/${guid}`;
-const START = 'POST /Processes';
-const REREAD = ['GET /GameState/1', `GET /Inventories/forLocation/${LOC}`];
-
-interface Options {
-  optimistic?: boolean;
-  /** Stories that play on arrival, by component; true for one that plays once. */
-  arrival?: [number, boolean][];
-  routes?: Routes;
-  /** Rows that the start of an automatic action changed, after a choice. */
-  swept?: () => Row[];
-}
-
-async function world(rows: Row[] = [], { optimistic = false, arrival = [], routes = {}, swept }: Options = {}) {
-  const held = new Map<string, Row>([...wireSave(1).inventory, ...rows].map(r => [r.inventoryGuid, { status: Active, ...r }]));
-  const fates: Fate[] = [];
-  let made = 0;
-  const give = (resourceLevelId: number, count: number): Row => {
-    const onto = [...held.values()].find(r => r.resourceLevelId === resourceLevelId && r.parentInvGuid === PLAYER && r.status === Active && r.quantity > 0);
-    const known = config.resources.find(r => r.resourceLevels.some((l: Row) => l.resourceLevelId === resourceLevelId))!;
-    const row = onto ?? { inventoryGuid: `new-${++made}`, resourceLevelId, rscType: known.rscType, rscId: known.resourceId, parentInvGuid: PLAYER, status: Active, quantity: 0 };
-    held.set(row.inventoryGuid, { ...row, quantity: row.quantity + count });
-    return held.get(row.inventoryGuid)!;
-  };
-  const openOf = (resourceId: number): Row[] =>
-    [...held.values()].filter(r => r.resourceLevelId === levelOf(resourceId) && r.parentInvGuid === PLAYER && r.quantity > 0 && r.status !== Completed);
-  const choose = (body: Row): Response => {
-    const action = docs[body.storyResourceId]?.layers[body.layerIndex]?.actions?.[body.actionIndex];
-    const kind = action?.kind ?? 0;
-    if (!action || kind !== body.kind || (kind === 2 ? action.locationNodeId : action.resourceLvlId) !== body.targetId) {
-      return jsonResponse(400, { message: 'This story changed since it loaded. Reload to continue.' });
-    }
-    const open = openOf(body.storyResourceId);
-    for (const row of open) held.set(row.inventoryGuid, { ...row, status: Completed });
-    const awarded = open.length > 0;
-    const inventories = open.map(r => held.get(r.inventoryGuid)!);
-    const target = action.resourceLvlId - 1000;
-    let got: Row | undefined;
-    if (awarded && kind !== 2 && target !== CAPPED) got = give(action.resourceLvlId, action.amount ?? 1);
-    if (got) inventories.push(got);
-    if (awarded) {
-      for (const row of swept?.() ?? []) {
-        held.set(row.inventoryGuid, row);
-        inventories.push(row);
-      }
-    }
-    return data({
-      kind, awarded, replay: !awarded, inventories,
-      ...(kind === 1 && { nextStory: { resourceId: target, resourceLevelId: action.resourceLvlId, inventoryGuid: got?.inventoryGuid ?? null, layerCount: docs[target]?.layers.length ?? null } }),
-      ...(kind === 2 && { travelNodeId: action.locationNodeId }),
-    });
-  };
-  const write = (act: (call: RecordedCall) => Response) => (call: RecordedCall): Response => {
-    const fate = fates.shift();
-    if (fate === 'busy') return busy();
-    if (fate === 'lost') throw new Error('offline');
-    if (fate instanceof Response) return fate;
-    const answer = act(call);
-    if (fate === 'cut') throw new Error('offline');
-    return answer;
-  };
-  const bodyOf = (call: RecordedCall): Row => JSON.parse(call.body ?? '{}');
-  const s = server({
-    'GET /GameConfig/579': () => data(config),
-    'GET /GameState/latestForGame/579': () => data(1),
-    'GET /GameState/1': () => data({ ...wireSave(1), inventory: [...held.values()] }),
-    'GET /Processes/updateProcesses': () => data([]),
-    [`GET /LocationStories/forLocation/${LOC}`]: () => data(arrival.map(([resourceId, once]) => ({ resourceId, resourceName: 'x', hasStory: true, ...(once && { maxShows: 1 }) }))),
-    [`GET /Stories/forLocation/${LOC}`]: () => data(arrival.map(([resourceId]) => ({ resourceId, doc: JSON.stringify(docs[resourceId]) }))),
-    [CHOOSE]: write(call => choose(bodyOf(call))),
-    'PUT /Inventories/*': write(call => {
-      const { inventoryGuid, status } = bodyOf(call);
-      const row = held.get(inventoryGuid)!;
-      if (status === Completed && row.status === Active && row.rscType === LORE) held.set(inventoryGuid, { ...row, status });
-      return data(held.get(inventoryGuid));
-    }),
-    ...Object.fromEntries(
-      [PLAIN, FORK, TOLD].map(id => [
-        add(levelOf(id)),
-        write(() => data([...held.values()].find(r => r.resourceLevelId === levelOf(id) && r.parentInvGuid === PLAYER) ?? give(levelOf(id), 1))),
-      ]),
-    ),
-    [START]: write(call => data({ ...bodyOf(call), status: EntityStatus.Awarded, affectedInventory: [{ ...give(L579.gold, 2), qtyChg: 2 }] })),
-    ...routes,
-  });
-  const client = createClient({ contract, baseUrl: BASE, storage: memoryStorage(), fetch: s.impl, optimistic });
-  await client.players.guest();
-  const save = await client.saves.latestOrNew();
-  s.calls.length = 0;
-  return {
-    ...s, client, save, held, fates,
-    bodies: (route: string) => s.calls.filter(c => c.route === route).map(c => JSON.parse(c.body ?? '{}')),
-    statusOf: (guid: string) => held.get(guid)?.status,
-  };
-}
-
-const open = (id: number) => ({ resourceId: id });
-const codeOf = (p: Promise<unknown>): Promise<unknown> => p.then(r => r, (e: BackendError) => [e.kind, e.code]);
-/** Runs the clock until the call is over. */
-async function passed<T>(call: Promise<T>): Promise<T> {
-  call.catch(() => undefined);
-  await vi.advanceTimersByTimeAsync(60_000);
-  return call;
-}
+import { fakeFetch, jsonResponse, makeJwt, setToken, testTokens } from '../testing/fake-fetch';
+import { BASE, data } from '../testing/fake-server';
+import {
+  AID, Active, CAPPED, CHOOSE, Completed, EMPTY, FAR_NODE, FORK, GOLD, GONE, NEXT, NEXT_CAPPED, NEXT_EMPTY, NEXT_SAME, NEXT_SOUND, OVERLOOK_NODE, PLAIN, PLAY_STORY, QUEST, REREAD,
+  SOUND, START, STONE, TOLD, TRAVEL, TRAVEL_FAR, add, busy, codeOf, config, contract, docs, levelOf, lore, open, passed, put, world, type Fate, type Options, type Row,
+} from './story-server';
 
 beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
 afterEach(() => void vi.useRealTimers());
@@ -232,6 +64,21 @@ describe('the two calls of the backend', () => {
     ['no choice in the answer', jsonResponse(200, { data: 'text' }), ['invalid-response', undefined]],
   ])('%s', async (_, response, outcome) => {
     expect(await codeOf(backend(response).backend.chooseStory(request))).toEqual(outcome);
+  });
+});
+
+describe('`loops` of a story', () => {
+  const told = (loopMode: number) => ({ [`GET /Stories/forLocation/${LOC}`]: () => data([{ resourceId: PLAIN, doc: JSON.stringify(docs[PLAIN]), loopMode, loopCount: 2 }]) });
+
+  it.each([[0, false], [1, true], [2, true]])('is known for one that was read (mode %s)', async (mode, loops) => {
+    const w = await world([lore('a', PLAIN)], { routes: told(mode) });
+    expect(w.save.openStories()).toMatchObject([{ resourceId: PLAIN, loops }]);
+    expect(w.routes()).toEqual([]);
+  });
+
+  it('is not there for one that was not', async () => {
+    const w = await world([lore('a', PLAIN)]);
+    expect(w.save.openStories()[0]).not.toHaveProperty('loops');
   });
 });
 
@@ -407,6 +254,13 @@ describe('chooseStory()', () => {
     expect(w.routes()).toEqual([CHOOSE, put('new-1')]);
   });
 
+  it('a next story with only sound is not empty, when its document was read', async () => {
+    const written = [FORK, SOUND].map(resourceId => ({ resourceId, doc: JSON.stringify(docs[resourceId]) }));
+    const w = await world([lore('a', FORK)], { routes: { [`GET /Stories/forLocation/${LOC}`]: () => data(written) } });
+    expect((await w.save.chooseStory(open(FORK), NEXT_SOUND)).next).toMatchObject({ resourceId: SOUND, empty: false, granted: true });
+    expect(w.routes()).toEqual([CHOOSE]);
+  });
+
   it('one that nobody wrote is empty', async () => {
     const w = await world([lore('a', FORK)], {
       routes: { [CHOOSE]: () => data({ kind: 1, awarded: true, replay: false, inventories: [], nextStory: { resourceId: GONE, resourceLevelId: 1, inventoryGuid: 'x' } }) },
@@ -565,6 +419,60 @@ describe('chooseStory()', () => {
       expect(await passed(codeOf(w.save.chooseStory(open(FORK), GOLD)))).toEqual(['rejected', 'unconfirmed']);
       expect(w.routes()).toEqual([...REREAD, ...Array(6).fill(CHOOSE), ...REREAD]);
       expect([w.save.inventory.count('gold'), w.save.openStories()]).toEqual([35, []]);
+    });
+
+    describe('a choice whose answer never came, made again', () => {
+      const unanswered = async (first: StoryPick, ...fates: Fate[]) => {
+        const w = await world([lore('a', FORK)], { optimistic });
+        w.fates.push(...fates);
+        expect(await passed(codeOf(w.save.chooseStory(open(FORK), first)))).toEqual(['unreachable', 'unconfirmed']);
+        w.calls.length = 0;
+        return w;
+      };
+      const never: Fate[] = Array(5).fill('lost');
+
+      it('counted the first time: it is told as a repeat of ours, once', async () => {
+        const w = await unanswered(TRAVEL, 'cut', ...never);
+        const again = await w.save.chooseStory(open(FORK), TRAVEL);
+        expect(again).toMatchObject({ awarded: true, replay: true, resent: true, changesUnknown: true, travelTo: { id: String(OVERLOOK_NODE) } });
+        expect(w.routes()).toEqual([CHOOSE]); // the save was read after the first one, and tells already
+        const later = await w.save.chooseStory(open(FORK), TRAVEL);
+        expect(later).toMatchObject({ awarded: false, replay: true });
+        expect(later).not.toHaveProperty('resent');
+      });
+
+      it('counted, and the save could not be read since: it is read then', async () => {
+        const w = await world([lore('a', FORK)], { optimistic });
+        w.fates.push('cut', ...never);
+        w.set('GET /GameState/1', () => jsonResponse(502, {}));
+        await passed(codeOf(w.save.chooseStory(open(FORK), TRAVEL)));
+        expect(await passed(codeOf(w.save.chooseStory(open(FORK), TRAVEL)))).toEqual(['server', undefined]); // nothing is sent before it is read
+        w.set('GET /GameState/1', w.state);
+        expect(await passed(w.save.chooseStory(open(FORK), TRAVEL))).toMatchObject({ awarded: true, resent: true, travelTo: { id: String(OVERLOOK_NODE) } });
+      });
+
+      it('never got there: it is the first one', async () => {
+        const w = await unanswered(GOLD, 'lost', ...never);
+        const again = await w.save.chooseStory(open(FORK), GOLD);
+        expect(again).toMatchObject({ awarded: true, replay: false, changes: [{ key: 'gold', delta: 5 }] });
+        expect(again).not.toHaveProperty('resent');
+      });
+
+      it('never got there, and another one counted instead: it is not a repeat of ours', async () => {
+        const w = await unanswered(TRAVEL, 'lost', ...never);
+        expect(await w.save.chooseStory(open(FORK), GOLD)).toMatchObject({ awarded: true, replay: false });
+        const again = await w.save.chooseStory(open(FORK), TRAVEL);
+        expect(again).toMatchObject({ awarded: false, replay: true });
+        expect(again).not.toHaveProperty('resent');
+      });
+
+      it('counted, and another one is made: that one did not count', async () => {
+        const w = await unanswered(TRAVEL, 'cut', ...never);
+        const other = await w.save.chooseStory(open(FORK), GOLD);
+        expect(other).toMatchObject({ awarded: false, replay: true });
+        expect(other).not.toHaveProperty('resent');
+        expect(await w.save.chooseStory(open(FORK), TRAVEL)).toMatchObject({ resent: true });
+      });
     });
 
     it('a story that was edited after a lost answer: refused, and the save tells what there is', async () => {

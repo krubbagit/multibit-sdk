@@ -5,7 +5,7 @@ import { gzipSync } from 'node:zlib';
 const dist = new URL('../dist/', import.meta.url);
 const PLAYER = 'mb-timeline-player.js'; // loaded with the first story
 const core = { 'index.js': 33_740, 'rules.js': 7_000, 'multibit.global.js': 31_270, 'coords.js': 450, 'walk.js': 780 };
-const budgets = { ...core, 'story.js': 3_000, 'story.global.js': 3_100, [PLAYER]: 73_000 };
+const budgets = { ...core, 'story.js': 3_270, 'story.global.js': 3_360, [PLAYER]: 73_000 };
 const read = file => readFileSync(new URL(file, dist), 'utf8');
 
 function bundle(file, pattern, seen = new Set()) {

@@ -286,6 +286,13 @@ describe('storyHost', () => {
     expect(w.routes()).toEqual([]);
   });
 
+  it('has the size of the screen that the game was made for, when it has one', async () => {
+    const w = await world([], { routes });
+    expect(w.save.storyHost().screen).toEqual({ width: 1200, height: 800 });
+    const none = await world([], { routes: () => ({ 'GET /GameConfig/579': () => data({ ...raw, screenHeight: 0 }) }) });
+    expect(none.save.storyHost().screen).toBeUndefined();
+  });
+
   it('names the places that something read tells about, and reads nothing for it', async () => {
     const w = await world([], {
       routes: () => ({ 'GET /LocationNodes/forMap/8': () => data([{ locationNodeId: NODES[FAR], nodeType: 2, name: 'Far', imgPath: 'far.png' }]) }),

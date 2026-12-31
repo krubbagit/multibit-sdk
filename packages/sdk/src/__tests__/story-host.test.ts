@@ -42,7 +42,7 @@ function world(docs: Record<number, Any | undefined | Error>, metas: Record<numb
   const over: Partial<Record<'beginStory' | 'markStorySeen' | 'travelTo', () => Promise<Any>>> = {};
   const call = (name: keyof typeof over, line: string): Promise<Any> => (log.push(line), over[name]?.() ?? Promise.resolve(done));
   const save = {
-    storyHost: () => ({ apiBase: 'https://api.test/api', actionCatalog: () => ({ 11: { name: 'Gold', rscType: 1 } }), nodeCatalog: () => ({ 40: { name: 'Cave' } }) }),
+    storyHost: vi.fn((): Any => ({ apiBase: 'https://api.test/api', screen: { width: 1536, height: 1024 }, actionCatalog: () => ({ 11: { name: 'Gold', rscType: 1 } }), nodeCatalog: () => ({ 40: { name: 'Cave' } }) })),
     storyDocument: vi.fn(async ({ resourceId }: Any) => {
       const doc = docs[resourceId];
       if (doc instanceof Error) throw doc;
@@ -143,6 +143,7 @@ describe('one story', () => {
     const e = w.el(1);
     expect(Object.fromEntries([...e.attributes].filter(a => a.name !== 'style').map(a => [a.name, a.value]))).toEqual({
       'resource-id': '1', 'api-base': 'https://api.test/api', volume: '0.25', 'show-skip': 'false',
+      'screen-width': '1536', 'screen-height': '1024', // as the built-in client sets them
     });
     expect('token' in e).toBe(false);
     expect(e.sequence).toEqual({ v: 1, layers: [text()], audioTracks: [], assets: {} });
@@ -161,6 +162,16 @@ describe('one story', () => {
     const { outcome } = await w.play();
     expect(w.el(1).hasAttribute('show-skip')).toBe(false);
     expect(w.el(1).hasAttribute('volume')).toBe(false);
+    await w.act(1, e => e.end());
+    await outcome;
+  });
+
+  it('fills the mount when the game has no screen size', async () => {
+    const w = world({ 1: plain() });
+    const { screen: _, ...rest } = w.fake.storyHost();
+    w.fake.storyHost.mockReturnValue(rest);
+    const { outcome } = await w.play();
+    expect(['screen-width', 'screen-height'].map(name => w.el(1).hasAttribute(name))).toEqual([false, false]);
     await w.act(1, e => e.end());
     await outcome;
   });
@@ -260,19 +271,74 @@ describe('a choice that gives something', () => {
     expect(log).not.toContain('seen 1');
   });
 
-  it.each<[string, Any | Error]>([
-    ['is refused', refused('SaveBusy')],
-    ['gets no answer', new BackendError('unreachable', 'lost', { code: 'unconfirmed' })],
-  ])('can be made again when it %s', async (_, first) => {
+  it.each<[string, Any | Error, string]>([
+    ['finds the save busy', refused('SaveBusy'), 'SaveBusy'],
+    ['gets no answer', new BackendError('unreachable', 'lost', { code: 'unconfirmed' }), 'unconfirmed'],
+    ['finds nobody', new BackendError('unreachable', 'offline'), 'unreachable'],
+    ['breaks the server', new BackendError('server', 'down'), 'server'],
+    ['gets a broken answer', new BackendError('invalid-response', 'text'), 'invalid-response'],
+  ])('can be made again when it %s, and the page is told', async (_, first, code) => {
     const w = world({ 1: withCards() });
     w.answers.push(first, chosen({ changes: [gold] }));
-    const { outcome } = await w.play();
+    const onChoiceFailed = vi.fn();
+    const { outcome } = await w.play(story(1), { onChoiceFailed });
     await w.act(1, e => (toCards(e), e.pick(1, AWARD)));
     expect(w.el(1).picture).toBe('cards');
+    expect(onChoiceFailed.mock.calls).toEqual([[{ code, message: expect.any(String) }, story(1)]]);
     await w.act(1, e => e.pick(1, AWARD));
     expect(w.el(1).picture).toBe('playing');
     await w.act(1, e => e.end());
     expect(await outcome).toEqual({ ended: 'complete', played: [story(1)], changes: [gold] });
+    expect(onChoiceFailed).toHaveBeenCalledOnce();
+  });
+
+  it.each<[string, Any | Error, string]>([
+    ['leads to something that was deleted', { ...refused('rejected'), reason: { code: 'rejected', message: 'What this choice leads to no longer exists.' } }, 'rejected'],
+    ['may not be made', refused('WriteRefused'), 'WriteRefused'],
+    ['comes after the session ended', new BackendError('auth', 'sign in'), 'auth'],
+    ['is of a story that is gone', new BackendError('not-found', 'gone'), 'not-found'],
+    ['comes after another save was opened', new BackendError('precondition', 'closed'), 'precondition'],
+  ])('that %s ends the story with the reason', async (_, answer, code) => {
+    const w = world({ 1: withCards() });
+    w.answers.push(answer);
+    const onChoiceFailed = vi.fn();
+    const { outcome } = await w.play(story(1), { onChoiceFailed });
+    await w.act(1, e => (toCards(e), e.pick(1, AWARD)));
+    expect(w.elements()).toEqual([]);
+    expect(await outcome).toMatchObject({ ended: 'error', error: { code, message: expect.any(String) } });
+    expect(onChoiceFailed).not.toHaveBeenCalled();
+  });
+
+  it('that fails lets the page close the story', async () => {
+    const w = world({ 1: withCards() });
+    w.answers.push(refused('SaveBusy'));
+    const { outcome } = await w.play(story(1), { onChoiceFailed: () => w.abort.abort() });
+    await w.act(1, e => (toCards(e), e.pick(1, AWARD)));
+    expect((await outcome).ended).toBe('aborted');
+  });
+
+  it('that fails does not break the story when the page does', async () => {
+    const w = world({ 1: withCards() });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    w.answers.push(refused('SaveBusy'), chosen());
+    const { outcome } = await w.play(story(1), { onChoiceFailed: () => { throw new Error('of the page'); } });
+    await w.act(1, e => (toCards(e), e.pick(1, AWARD)));
+    await w.act(1, e => e.pick(1, AWARD));
+    await w.act(1, e => e.end());
+    expect((await outcome).ended).toBe('complete');
+    expect(error).toHaveBeenCalledOnce();
+  });
+
+  it('in a story that is not open gives nothing, and the outcome says so', async () => {
+    const w = world({ 1: withCards() });
+    w.answers.push(chosen({ awarded: false, replay: true }));
+    const { outcome } = await w.play();
+    await w.act(1, e => (toCards(e), e.pick(1, AWARD)));
+    await w.act(1, e => e.end());
+    expect(await outcome).toEqual({
+      ended: 'complete', played: [story(1)], changes: [],
+      ungranted: [{ story: story(1), pick: { layerIndex: 1, actionIndex: 0, kind: 'award', targetId: 11 } }],
+    });
   });
 
   it('in a story that was changed meanwhile ends it', async () => {
@@ -341,13 +407,19 @@ describe('a choice that goes on to another story', () => {
     const w = await picked({}, nextStory(2, { empty: true }));
     expect(await w.outcome).toMatchObject({ ended: 'complete', played: [{ resourceId: 1 }] });
     expect(log.slice(-3)).toEqual(['seen 2', 'complete 1', 'remove 1']);
-    expect(w.fake.storyDocument).toHaveBeenCalledTimes(1);
   });
 
-  it('leaves an empty one alone that was not given', async () => {
-    const w = await picked({}, nextStory(2, { empty: true, granted: false }));
-    await w.outcome;
-    expect(log).not.toContain('seen 2');
+  it('skips an empty one of an older version', async () => {
+    const w = await picked({ 2: { layers: [] } }, nextStory(2, { empty: true }));
+    expect(await w.outcome).toMatchObject({ ended: 'complete', played: [{ resourceId: 1 }] });
+    expect(log).toContain('seen 2');
+  });
+
+  it('plays one that has only sound, though the server counts nothing in it', async () => {
+    const w = await picked({ 2: { v: 1, layers: [], audioTracks: [{}] } }, nextStory(2, { empty: true }));
+    await w.act(2, e => (e.start(), e.end()));
+    expect(await w.outcome).toMatchObject({ ended: 'complete', played: [{ resourceId: 1 }, { resourceId: 2 }] });
+    expect(log.at(-1)).toBe('seen 2');
   });
 
   it('skips one that nobody wrote', async () => {
@@ -356,11 +428,11 @@ describe('a choice that goes on to another story', () => {
     expect(log).toContain('seen 2');
   });
 
-  it('shows one that was not given, without recording it', async () => {
+  it('leaves it to the save whether one that was not given is to be finished', async () => {
     const w = await picked({ 2: plain() }, nextStory(2, { granted: false }));
     await w.act(2, e => (e.start(), e.end()));
     expect(await w.outcome).toMatchObject({ ended: 'complete', played: [{ resourceId: 1 }, { resourceId: 2 }] });
-    expect(log).not.toContain('seen 2');
+    expect(log.at(-1)).toBe('seen 2'); // no request when it is not open: see story-play.test.ts
   });
 
   it.each<[string, Any | Error, string]>([
@@ -467,7 +539,7 @@ describe('a choice that leads to another place', () => {
     const there = { ...PLACE, key: 'cave' };
     const w = await travelled({}, async () => ({ ...done, place: there }));
     expect(w.picks).toEqual([{ layerIndex: 1, actionIndex: 2, kind: 'travel', targetId: 40 }]);
-    expect(await w.outcome).toEqual({ ended: 'complete', played: [story(1)], changes: [], travel: { place: there, spot: SPOT, placeRead: true } });
+    expect(await w.outcome).toEqual({ ended: 'complete', played: [story(1)], changes: [], travel: { place: there, spot: SPOT, placeRead: true, stories: [] } });
     expect(log.slice(-4)).toEqual(['choose 1', 'complete 1', 'remove 1', 'travel 40']);
   });
 
@@ -478,18 +550,27 @@ describe('a choice that leads to another place', () => {
     w.answers.push(chosen({ travelTo: PLACE }));
     const { outcome } = await w.play();
     await w.act(1, e => (toCards(e), e.pick(1, TRAVEL)));
-    expect((await outcome).travel).toEqual({ place: PLACE, placeRead: false });
+    expect((await outcome).travel).toEqual({ place: PLACE, placeRead: false, stories: [] });
   });
 
-  it('stays when the player had made it before', async () => {
+  it('tells what the trip gave, and which stories came with it', async () => {
+    const w = await travelled({ changes: [gold] }, async () => ({ ...done, place: PLACE, changes: [{ ...gold, delta: -2 }], stories: [story(7)], changesUnknown: true }));
+    expect(await w.outcome).toMatchObject({ changes: [gold, { ...gold, delta: -2 }], changesUnknown: true, travel: { stories: [story(7)] } });
+  });
+
+  it('stays when the story is not open, and says so', async () => {
     const w = await travelled({ awarded: false, replay: true });
-    expect(await w.outcome).not.toHaveProperty('travel');
+    const outcome = await w.outcome;
+    expect(outcome).not.toHaveProperty('travel');
+    expect(outcome.ungranted).toEqual([{ story: story(1), pick: { layerIndex: 1, actionIndex: 2, kind: 'travel', targetId: 40 } }]);
     expect(log.some(l => l.startsWith('travel'))).toBe(false);
   });
 
   it('goes when only the call was repeated', async () => {
     const w = await travelled({ replay: true, resent: true, changesUnknown: true });
-    expect(await w.outcome).toMatchObject({ travel: { place: PLACE, spot: SPOT }, changesUnknown: true });
+    const outcome = await w.outcome;
+    expect(outcome).toMatchObject({ travel: { place: PLACE, spot: SPOT }, changesUnknown: true });
+    expect(outcome).not.toHaveProperty('ungranted');
   });
 
   it.each<[string, () => Promise<Any>, string]>([
@@ -586,6 +667,73 @@ describe('a story that the page closes', () => {
     const { outcome } = await w.play();
     await w.act(1, e => (e.start(), e.end()));
     w.abort.abort();
+    seen.resolve(done);
+    expect((await outcome).ended).toBe('complete');
+  });
+});
+
+describe('a mount that leaves the page', () => {
+  const removed = { ended: 'aborted', reason: { code: 'mount_removed', message: expect.any(String) } };
+
+  it.each<[string, (w: ReturnType<typeof world>) => void]>([
+    ['the mount', w => w.mount.remove()],
+    ['what is in it', w => w.mount.replaceChildren()],
+    ['the element', w => w.el(1).remove()],
+  ])('closes the story, and is free again: %s', async (_, remove) => {
+    const w = world({ 1: plain() });
+    const { outcome } = await w.play();
+    await w.act(1, e => e.start());
+    remove(w);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await outcome).toEqual({ ...removed, played: [story(1)], changes: [] });
+    expect(log).not.toContain('seen 1');
+    document.body.append(w.mount);
+    const again = await w.play();
+    await w.act(1, e => (e.start(), e.end()));
+    expect((await again.outcome).ended).toBe('complete');
+  });
+
+  it('closes it also at a choice, and while the story is read', async () => {
+    const w = world({ 1: withCards() });
+    const { outcome } = await w.play();
+    await w.act(1, toCards);
+    w.mount.remove();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await outcome).toMatchObject(removed);
+    document.body.append(w.mount);
+    w.fake.storyDocument.mockReturnValue(new Promise(() => undefined));
+    const reading = await w.play();
+    w.mount.remove();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await reading.outcome).toMatchObject({ ...removed, played: [] });
+  });
+
+  it('can move, or come later', async () => {
+    const w = world({ 1: plain() });
+    w.mount.remove();
+    const { outcome, isOver } = await w.play();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(isOver()).toBe(false);
+    const other = document.body.appendChild(document.createElement('div'));
+    document.body.append(w.mount);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(isOver()).toBe(false);
+    await w.act(1, e => e.start());
+    other.append(w.mount); // in one go, so it is never found missing
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(isOver()).toBe(false);
+    w.abort.abort();
+    expect(await outcome).not.toHaveProperty('reason');
+  });
+
+  it('when it is over already was played', async () => {
+    const w = world({ 1: plain() });
+    const seen = deferred<Any>();
+    w.over.markStorySeen = () => seen.promise;
+    const { outcome } = await w.play();
+    await w.act(1, e => (e.start(), e.end()));
+    w.mount.remove();
+    await vi.advanceTimersByTimeAsync(5_000);
     seen.resolve(done);
     expect((await outcome).ended).toBe('complete');
   });

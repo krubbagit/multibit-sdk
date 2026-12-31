@@ -546,7 +546,7 @@ const save = await client.saves.latestOrNew();
 
 /** What waits to be told: what is not finished, and what plays on arrival here. */
 function waiting(): Story<typeof contract>[] {
-  const open = save.openStories();
+  const open = save.openStories().filter(s => !s.loops);  // for those that repeat see below
   const here = save.stories().filter(s => !s.loops && !(s.once && s.seen));
   return [...open, ...here.filter(s => !open.some(o => o.resourceId === s.resourceId))];
 }
@@ -557,7 +557,7 @@ async function tell(stories: readonly Story<typeof contract>[]): Promise<void> {
   mount.hidden = false;
   let hasTravelled = false;
   for (const story of stories) {
-    const { changes, travel, error } = await playStory(save, story, { mount });
+    const { changes, travel, error } = await playStory(save, story, { mount, onChoiceFailed: reason => say(reason.message) });
     if (error) say(error.message);                   // the game goes on without the story
     for (const { key, name, delta } of changes) {
       if (!key || !(key in contract.stories)) say(`${delta > 0 ? '+' : ''}${delta} ${name}`);  // a next story is in there too
@@ -599,20 +599,28 @@ void tell(waiting());                                // after opening a save
 
 | | |
 |---|---|
-| `ended` | `complete`, `skip` (the player ended the last story with the skip button), `aborted` (by your `signal`) or `error` |
+| `ended` | `complete`, `skip` (the player ended the last story with the skip button), `aborted` (by your `signal`, or see `reason`) or `error` |
+| `reason` | With `aborted`: `{ code: 'mount_removed', message }` when the page took `mount`, or what is in it, away while a story played. |
 | `played` | The stories that were shown: the first, and each one it led to. |
-| `changes` | What the stories and their choices gave. It is in the inventory already. A next story is in there too, as a thing that the player got. |
+| `changes` | What the stories and their choices gave, and what the trip cost and gave. It is in the inventory already. Each story that the player got is in there too, as "+1" of a thing, also a next story that was just played. So leave out what is in `contract.stories` when you show a list. |
 | `changesUnknown` | Set when an answer was lost: something was given, but not known what. Draw from `save`. |
-| `travel` | Set when a choice led to a place: `{ place, spot, placeRead, reason }`. With a `reason` the player is still where they were. |
+| `ungranted` | The choices that gave nothing or led nowhere, each with its `story` and `pick`: that story was not open. Not set when there are none. See [Limits](#limits-of-stories). |
+| `travel` | Set when a choice led to a place: `{ place, spot, placeRead, stories, reason }`. With a `reason` the player is still where they were. |
 | `error` | `{ code, message }`. The game goes on without the story. |
 
-- `travel` tells nothing of what the trip itself gave. A story that the player got with it, or that a choice gave as a reward, is in `save.openStories()`.
+- `travel.stories` are those that the player got with the trip. They are in `save.openStories()` too, as is a story that a choice gave as a reward, so
+  `waiting` above finds them. Do not play them twice.
 - `travel.reason.code` is `aborted` when you closed the story after such a choice and before the trip. The game has finished the story, so make the trip
   yourself: `save.travelTo(travel.place)`.
 - Codes of `error`: `story_playing` (one plays in this `mount` already), `player_not_loaded`, `story_not_supported` (made for another player),
   `story_not_started`, `story_failed`, `no_browser`, `story_changed` (the designer edited it meanwhile), or that of a call that failed.
-- Options: `volume` from 0 to 1, `showSkip` to show or hide the skip button, and `signal`, an `AbortSignal` that closes the story.
-- A choice that the game refuses can be made again; the console tells why.
+- Options: `volume` from 0 to 1, `showSkip` to show or hide the skip button, `signal`, an `AbortSignal` that closes the story, and `onChoiceFailed`.
+- **When a choice fails** because the save is busy or no proper answer came (`SaveBusy`, `unconfirmed`, `unreachable`, `server`, `invalid-response`), the
+  player can make it again, and `onChoiceFailed(reason, story)` is called. Show the message: a player cannot skip a choice, so without a connection they
+  are held there until you abort `signal`. After any other failure, such as `auth` or a target that was deleted, another try is of no use: the story ends
+  with that `error`. So does a story that goes on by itself and cannot.
+- Taking `mount` off the page ends the story within a second, as `aborted`. Moving it in one go does not. A story has no size of its own: without a
+  shape set by the designer it takes that of the game's screen, inside `mount`.
 
 ### Which story, and when
 
@@ -626,16 +634,17 @@ void tell(waiting());                                // after opening a save
 
 - `once`: it plays on the first visit only. Skip it when it is `seen`. The SDK does not do that for you.
 - `seen`: the player has finished it. The game keeps this for stories that are `once` or were given to the player. For one that plays on every visit it
-  stays false.
+  is false for ever, however often it was played.
 - `loops`: it repeats, as a rule in the background. Do not `await` one that repeats for ever: it ends only by `signal`. Play it in a `mount` of its
   own, and abort it when the player leaves:
 
   ```ts
   const leaving = new AbortController();
-  for (const s of save.stories()) if (s.loops) void playStory(save, s, { mount: background, signal: leaving.signal });
+  for (const s of [...save.openStories(), ...save.stories()]) if (s.loops) void playStory(save, s, { mount: background, signal: leaving.signal });
   ```
 
-  One `mount` shows one story at a time. A story that an action gave can repeat for ever too: then `(await save.storyDocument(s))?.meta.loopMode` is 1.
+  One `mount` shows one story at a time. A story that an action gave can repeat too. `loops` is set on every `Story` that was read already, and those
+  that play in the current place are. When it is `undefined`, `(await save.storyDocument(s))?.meta.loopMode` is 1 for one that repeats for ever.
 
 A `once` story that was begun and not finished is in both `openStories()` and `stories()`. Do not play it twice: `waiting` above sees to that.
 
@@ -672,7 +681,7 @@ async function tellByHand(story: Story<typeof contract>): Promise<void> {
   if (result.status === 'failed') return say(result.reason!.message);
   const { next, travelTo, replay, resent } = result;
   if (next && !next.empty) return tellByHand(next);
-  if (next?.granted) await save.markStorySeen(next);  // there is nothing in it to show
+  if (next) await save.markStorySeen(next);          // there is nothing in it to show
   if (travelTo && (!replay || resent)) {             // 4. the choice alone moves nobody
     const trip = await save.travelTo(travelTo);
     if (trip.status === 'failed') return say(trip.reason!.message);
@@ -706,8 +715,12 @@ function picksOf(doc: any): StoryPick[] {
 4. **`travelTo` after a choice that leads to a place.** `chooseStory` moves nobody.
 
 - With `replay` the story was finished before, or never recorded. Nothing is given then; `next` and `travelTo` are set all the same. `playStory` shows
-  the next story and makes no trip. With `resent` as well it was the SDK that sent the choice twice: treat it as the first time.
+  the next story and makes no trip. With `resent` as well the choice did count, but its first answer was lost: treat it as the first time.
 - `chooseStory` is sent again by itself for about half a minute, also without `optimistic`. A choice counts once, however often it is sent.
+  When it still throws `unconfirmed`, let the player make the same choice again: `resent` is set then too, if it had counted. The `save` object remembers
+  that, so not after a reload of the page.
+- `next.empty` means nothing to show. One with only sound is `empty` too as long as it was not read; `storyDocument` tells for sure. `playStory` plays it.
+- `markStorySeen` makes no request when there is nothing to finish, so call it also when `next.granted` is false.
 - `result.next` is in `result.stories` too when the player got it. Play it once.
 
 Do not mix the two ways for one story: `playStory` makes all these calls itself.
@@ -724,7 +737,7 @@ Do not mix the two ways for one story: `playStory` makes all these calls itself.
 | The trip of a choice | 1, and what an arrival reads: 1, or 3 for a place that is new |
 | `openStories`, `arrivalSpot`, `placeRead` | 0 |
 
-`@multibit/sdk` is about 33.4 KB (gzip) and has none of the story player. `@multibit/sdk/story` adds 2.7 KB, and loads the player, 72 KB, with the first
+`@multibit/sdk` is about 33.7 KB (gzip) and has none of the story player. `@multibit/sdk/story` adds 3.1 KB, and loads the player, 72 KB, with the first
 story that plays. The pictures and sounds of a story come on top. Those that MultiBit keeps are fetched through the API.
 
 ### Without a bundler
@@ -744,7 +757,8 @@ loaded from there with the first story. When that folder is on another host, the
 ### Limits of stories
 
 - **A story that plays on every visit gives nothing.** Only one that is `once`, or that was given by an action or a choice, is recorded. The choices of
-  any other give nothing, and one that leads to a place does not take the player there. A choice of a next story still shows it.
+  any other give nothing, and one that leads to a place does not take the player there. A choice of a next story still shows it. The player sees no
+  difference, so look at `ungranted` of the outcome, and tell the designer.
 - **No trip and no gifts on a repeat.** When the player has finished a story, playing it again shows it, and no more.
 - A trip needs a way: see `travelTo` in [Travel](#travel). Connect the places in the game, or the player stays, with a `travel.reason`.
 - A story that repeats for ever ends only by `signal`.

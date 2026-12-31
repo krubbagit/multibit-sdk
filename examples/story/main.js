@@ -35,13 +35,15 @@ function resultOf({ status, changes, stories, place, reason }) {
   };
 }
 
-function outcomeOf({ ended, played, changes, changesUnknown, travel, error }) {
+function outcomeOf({ ended, reason, played, changes, changesUnknown, ungranted, travel, error }) {
   return {
     ended,
+    ...(reason && { reason }),
     played: played.map(s => s.name),
     changes: changesOf(changes),
     ...(changesUnknown && { changesUnknown }),
-    ...(travel && { travel: { place: travel.place.name, spot: travel.spot, placeRead: travel.placeRead, reason: travel.reason } }),
+    ...(ungranted && { ungranted: ungranted.map(({ story, pick }) => ({ story: story.name, kind: pick.kind })) }),
+    ...(travel && { travel: { place: travel.place.name, spot: travel.spot, placeRead: travel.placeRead, stories: travel.stories.map(s => s.name), reason: travel.reason } }),
     ...(error && { error }),
   };
 }
@@ -75,7 +77,7 @@ async function play(story) {
   const mount = el('story');
   mount.hidden = el('close').hidden = false;
   el('close').onclick = () => closing.abort(); // the only end of a story that repeats for ever
-  const outcome = await act(`playStory ${story.name}`, () => MultiBitStory.playStory(save, story, { mount, signal: closing.signal }), outcomeOf);
+  const outcome = await act(`playStory ${story.name}`, () => MultiBitStory.playStory(save, story, { mount, signal: closing.signal, onChoiceFailed: failed => (el('message').textContent = failed.message) }), outcomeOf);
   mount.hidden = el('close').hidden = true;
   const travel = outcome?.travel;
   // A page with a player that walks puts them at the spot here. This one only tells the game.

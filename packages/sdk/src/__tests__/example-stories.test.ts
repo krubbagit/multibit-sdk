@@ -30,7 +30,7 @@ async function page({ createClient, mount, pause, putPlayer, say }: Mine) {
 
   /** What waits to be told: what is not finished, and what plays on arrival here. */
   function waiting(): Story<typeof contract>[] {
-    const open = save.openStories();
+    const open = save.openStories().filter(s => !s.loops);  // for those that repeat see below
     const here = save.stories().filter(s => !s.loops && !(s.once && s.seen));
     return [...open, ...here.filter(s => !open.some(o => o.resourceId === s.resourceId))];
   }
@@ -41,7 +41,7 @@ async function page({ createClient, mount, pause, putPlayer, say }: Mine) {
     mount.hidden = false;
     let hasTravelled = false;
     for (const story of stories) {
-      const { changes, travel, error } = await playStory(save, story, { mount });
+      const { changes, travel, error } = await playStory(save, story, { mount, onChoiceFailed: reason => say(reason.message) });
       if (error) say(error.message);                   // the game goes on without the story
       for (const { key, name, delta } of changes) {
         if (!key || !(key in contract.stories)) say(`${delta > 0 ? '+' : ''}${delta} ${name}`);  // a next story is in there too
@@ -89,7 +89,7 @@ function walking({ save, layout, spots, putPlayer }: { save: Save<GameContract>;
 export function repeating({ save, background }: { save: Save<GameContract>; background: HTMLElement }) {
   // ---- repeating ----
   const leaving = new AbortController();
-  for (const s of save.stories()) if (s.loops) void playStory(save, s, { mount: background, signal: leaving.signal });
+  for (const s of [...save.openStories(), ...save.stories()]) if (s.loops) void playStory(save, s, { mount: background, signal: leaving.signal });
   // ---- end ----
 }
 
@@ -106,7 +106,7 @@ function own({ save, draw, say }: { save: Save<GameContract>; draw(doc: unknown,
     if (result.status === 'failed') return say(result.reason!.message);
     const { next, travelTo, replay, resent } = result;
     if (next && !next.empty) return tellByHand(next);
-    if (next?.granted) await save.markStorySeen(next);  // there is nothing in it to show
+    if (next) await save.markStorySeen(next);          // there is nothing in it to show
     if (travelTo && (!replay || resent)) {             // 4. the choice alone moves nobody
       const trip = await save.travelTo(travelTo);
       if (trip.status === 'failed') return say(trip.reason!.message);
@@ -198,9 +198,9 @@ it('walking: the player is put at the spot of the place it led to, and that is s
   const putPlayer = vi.fn();
   const spots = new Map<string, Spot>();
   const arrive = walking({ save, layout: await save.layout(), spots, putPlayer });
-  arrive({ place: save.place!, placeRead: true, spot: { x: 1, y: 2, z: 0, yaw: 0, scale: 1, mirror: false } });
+  arrive({ place: save.place!, placeRead: true, stories: [], spot: { x: 1, y: 2, z: 0, yaw: 0, scale: 1, mirror: false } });
   expect([spots.get(save.place!.id!), save.position]).toMatchObject([{ x: 1, y: 2 }, { x: 1, y: 2 }]);
-  arrive({ place: save.place!, placeRead: true });
+  arrive({ place: save.place!, placeRead: true, stories: [] });
   expect(putPlayer).toHaveBeenCalledTimes(2);
   expect(save.position).toMatchObject({ x: 0, y: 0 });
 });
