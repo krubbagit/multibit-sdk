@@ -101,6 +101,17 @@ describe('saveItemClientData', () => {
     expect(s.calls).toEqual([]);
   });
 
+  it('goes when the item is used up: another that comes back with its id has none', async () => {
+    const { save, find } = await start();
+    save.saveItemClientData('axe', 1);
+    const row = save['store'].confirmed.row('axe')!;
+    save['store'].applyRows([{ ...row, quantity: 0 }]);
+    save['store'].applyRows([row]);
+    save['publish']();
+    expect(find()).toMatchObject({ id: 'axe', quantity: 1 });
+    expect(find()).not.toHaveProperty('clientData');
+  });
+
   it('when the game refuses it, the value from before is back, and `change` tells', async () => {
     const { save, find, control } = await start([axe({ ...inBag, clientData: 'old' })]);
     const changed = vi.fn();
